@@ -355,19 +355,7 @@ func refresh() -> void:
 				current.run.money
 			]
 		)
-	_notice_label.text = notice
-	if not _web_sync_warning.is_empty():
-		_notice_label.text = (
-			_notice_label.text + " · " if not _notice_label.text.is_empty() else ""
-		) + _web_sync_warning
-	_notice_label.add_theme_color_override(
-		"font_color",
-		UiStyle.RED.lightened(.3) if last_error != null
-		else (UiStyle.GOLD if not _web_sync_warning.is_empty() else Color("c5cbbd"))
-	)
-	if screen == "battle" and (last_error != null or not _web_sync_warning.is_empty()):
-		_notice_label.visible = true
-		_notice_label.custom_minimum_size.y = 28
+	_update_notice(screen == "battle")
 	if (
 		screen == "battle"
 		and _tutorial_intro_done
@@ -381,6 +369,23 @@ func refresh() -> void:
 		_tutorial_replay_requested = false
 		_show_tutorial("intro", true)
 	_flush_tutorial_pending()
+
+
+func _update_notice(battle: bool) -> void:
+	_notice_label.text = notice
+	if not _web_sync_warning.is_empty():
+		_notice_label.text = (
+			_notice_label.text + " · " if not _notice_label.text.is_empty() else ""
+		) + _web_sync_warning
+	_notice_label.add_theme_color_override(
+		"font_color",
+		UiStyle.RED.lightened(.3) if last_error != null
+		else (UiStyle.GOLD if not _web_sync_warning.is_empty() else Color("c5cbbd"))
+	)
+	if battle:
+		var show_notice := last_error != null or not _web_sync_warning.is_empty()
+		_notice_label.visible = show_notice
+		_notice_label.custom_minimum_size.y = 28 if show_notice else 0
 
 
 func _flush_tutorial_pending() -> void:
@@ -459,7 +464,8 @@ func show_web_sync_warning(text: String) -> void:
 	if normalized == _web_sync_warning:
 		return
 	_web_sync_warning = normalized
-	refresh()
+	if is_instance_valid(_notice_label) and not session.has_test_room():
+		_update_notice(page is BattleScreen)
 
 
 func set_web_account_state(state: String, registration: bool, nickname: String, message: String, role: String = "") -> void:

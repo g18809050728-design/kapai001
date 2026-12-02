@@ -43,10 +43,9 @@ func _run_recorded(kind: String, run: Dictionary, detail: Dictionary) -> void:
 	_bridge.record(kind, JSON.stringify(run), JSON.stringify(detail))
 
 
-func _queue_replacement(run: Dictionary, detail: Dictionary) -> bool:
-	var run_id := str(run.get("run_id", ""))
-	if not run_id.is_empty():
-		_bridge.expectReplacement(run_id)
+func _queue_replacement(run: Dictionary, detail: Dictionary, replacement_id: String) -> bool:
+	if not _bridge.expectReplacement(str(run.get("run_id", "")), replacement_id):
+		return false
 	return _bridge.record("finish", JSON.stringify(run), JSON.stringify(detail)) == true
 
 

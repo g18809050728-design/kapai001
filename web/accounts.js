@@ -15,6 +15,7 @@
         rate_limited: '操作太频繁，请稍后再试。',
         mail_unavailable: '暂时无法发送邮件，请稍后重试。',
         save_conflict: '两台设备上的进度不同，请选择继续哪一份。',
+        active_run_conflict: '云端仍有进行中的冒险，请选择继续哪一份。',
         invalid_input: '请检查各项输入后重试。',
         email_invalid: '请输入有效的邮箱地址。',
         login_required: '登录已过期，请重新登录。',
@@ -75,7 +76,6 @@
     const memoryEvents = new Map();
     let guestRecords = new Map();
     let needsUpload = false;
-    let replacementRunId = null;
     const conflicts = new Map();
 
     try {
@@ -189,12 +189,10 @@
         if (dialog.open && !authPanels.includes(showing) && showing !== 'privacy') notice.textContent = message;
     }
 
-    function syncWarning(message) {
-        if (typeof game === 'function' && message) game('sync_warning', message);
-    }
-
-    function clearSyncWarning() {
-        if (typeof game === 'function') game('sync_warning', '');
+    function updateSyncWarning() {
+        game('sync_warning', conflicts.size
+            ? '云存档冲突：本机进度暂未上传。请在设置的存档页选择版本。'
+            : '');
     }
 
     async function perform(action) {
@@ -358,7 +356,7 @@
         needsUpload = false;
         uploadSince = 0;
         conflicts.clear();
-        replacementRunId = null;
+        updateSyncWarning();
         setStatus('');
         if (user) game('recover_records', '');
         return true;
@@ -531,9 +529,8 @@
         identity.spellcheck = false;
         identity.maxLength = 254;
         const password = passwordField(form, '密码', 'password');
-        // Browser password managers save credentials by default when a login
-        // form declares username/current-password. Keep that opt-in so a shared
-        // device does not retain the password unless the player asks for it.
+        // Only request login credential autofill after the player opts in.
+        // Browsers and password managers apply their own saving policies.
         const rememberLabel = element('label', '', form);
         rememberLabel.className = 'account-checkbox';
         const remember = element('input', '', rememberLabel);
@@ -542,6 +539,7 @@
         remember.checked = storageGet('password-save-opt-in', false) === true;
         rememberLabel.append('在此设备保存登录密码（可选，由浏览器管理）');
         const applyAutocomplete = () => {
+            form.autocomplete = remember.checked ? 'on' : 'off';
             identity.autocomplete = remember.checked ? 'username' : 'off';
             password.autocomplete = remember.checked ? 'current-password' : 'new-password';
         };
@@ -1607,7 +1605,7 @@
         }
         remember(slot, remote.cloud_revision, checksum(remote.snapshot));
         conflicts.delete(slot);
-        if (!conflicts.size) clearSyncWarning();
+        updateSyncWarning();
         return true;
     }
 
@@ -1642,13 +1640,9 @@
                     } else conflicts.set(slot, remote);
                 } else conflicts.set(slot, remote);
             }
-            if (conflicts.size) {
-                setStatus(statuses.save_conflict);
-                syncWarning('云存档冲突：本机与云端进度不同，本机进度暂未上传。请在 设置 → 云存档 选择要保留的版本。');
-            } else {
-                clearSyncWarning();
-                if (!needsUpload && !status.startsWith('存档无法')) setStatus('云存档已同步。');
-            }
+            updateSyncWarning();
+            if (conflicts.size) setStatus(statuses.save_conflict);
+            else if (!needsUpload && !status.startsWith('存档无法')) setStatus('云存档已同步。');
         } catch (error) {
             setStatus(statuses[error.message] || '云端暂不可用，本机副本可继续使用。');
         } finally { pullBusy = false; }
@@ -1664,21 +1658,21 @@
         uploadTimer = setTimeout(flushSaves, immediate ? 0 : Math.max(0, Math.min(5000, 15000 - (now - uploadSince))));
     }
 
-    async function writeSlot(slot, snapshot, version, identity) {
+    async function writeSlot(slot, snapshot, version, identity, replacesRunId) {
         const hash = checksum(snapshot);
         const pendingKey = key(slot, identity) + ':request';
         const pending = storageGet(pendingKey, {});
         const requestId = pending.hash === hash && pending.version === version ? pending.id : crypto.randomUUID();
         storageSet(pendingKey, { id: requestId, hash, version });
         const payload = { expected_cloud_revision: version, request_id: requestId, snapshot };
-        if (slot === 'current_run' && replacementRunId) payload.replaces_run_id = replacementRunId;
+        if (slot === 'current_run' && replacesRunId) payload.replaces_run_id = replacesRunId;
         const saved = await request('/me/saves/' + slot, 'PUT', payload, identity);
         if (account?.user_id === identity) {
             remember(slot, saved.cloud_revision, hash);
             storageSet(pendingKey, undefined);
-            if (slot === 'current_run') {
-                replacementRunId = null;
-                clearSyncWarning();
+            const replacementKey = key('current_run', identity) + ':replacement';
+            if (slot === 'current_run' && storageGet(replacementKey, null)?.runId === decode(snapshot).run_id) {
+                storageSet(replacementKey, undefined);
             }
         }
     }
@@ -1708,20 +1702,19 @@
                     remember(slot, meta.version, meta.hash);
                 }
                 if (meta.hash === checksum(snapshot)) continue;
-                try { await writeSlot(slot, snapshot, meta.version, id); }
+                const replacement = slot === 'current_run' ? storageGet(key(slot, id) + ':replacement', null) : null;
+                const replacesRunId = replacement?.runId === decode(snapshot).run_id ? replacement.previousRunId : null;
+                try { await writeSlot(slot, snapshot, meta.version, id, replacesRunId); }
                 catch (error) {
                     const detail = error.response?.detail;
                     if (detail !== 'save_conflict' && detail !== 'active_run_conflict') throw error;
+                    if (account?.user_id !== id) return;
                     conflicts.set(slot, error.response.current);
                 }
             }
-            if (conflicts.size) {
-                setStatus(statuses.save_conflict);
-                syncWarning('云存档冲突：云端已有另一局或另一台设备的进度，本机进度暂未上传。请在 设置 → 云存档 选择版本。');
-            } else {
-                setStatus('云存档已同步。');
-                clearSyncWarning();
-            }
+            if (account?.user_id !== id) return;
+            setStatus(conflicts.size ? statuses.save_conflict : '云存档已同步。');
+            updateSyncWarning();
         } catch (error) {
             setStatus(statuses[error.message] || '本机已保存 · 等待网络恢复');
             if (account?.user_id === id && error.status !== 401 && (!error.status || error.status >= 500)) {
@@ -1759,10 +1752,9 @@
                 if (acceptSave(slot, remote)) await showSaves();
             });
             button('保留本机版本并上传', card, async () => {
-                // This is the explicit user choice to replace the stored run.
-                if (slot === 'current_run' && remote.run_id) replacementRunId = remote.run_id;
-                await writeSlot(slot, local, remote.cloud_revision, account.user_id);
+                await writeSlot(slot, local, remote.cloud_revision, account.user_id, remote.run_id);
                 conflicts.delete(slot);
+                updateSyncWarning();
                 await showSaves();
             });
         }
@@ -1785,8 +1777,9 @@
             button('恢复这份备份', body, async () => {
                 const current = await request('/me/saves/current_run');
                 if (game('restore', 'current_run', previous.snapshot) !== 'ok') throw new Error('restore_failed');
-                await writeSlot('current_run', previous.snapshot, current.cloud_revision, account.user_id);
+                await writeSlot('current_run', previous.snapshot, current.cloud_revision, account.user_id, current.run_id);
                 conflicts.delete('current_run');
+                updateSyncWarning();
                 await showSaves();
             });
         }
@@ -1998,8 +1991,8 @@
         },
         saved() { scheduleUpload(false); },
         priority() { scheduleUpload(true); },
-        expectReplacement(runId) {
-            replacementRunId = typeof runId === 'string' && runId ? runId : null;
+        expectReplacement(previousRunId, runId) {
+            return !account || storageSet(key('current_run') + ':replacement', { previousRunId, runId });
         },
         openAccount(registering) {
             if (menuState === 'unavailable') { void boot(); return; }

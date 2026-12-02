@@ -279,7 +279,9 @@ func recover_replaced_run() -> GameResult:
 		if not archived.ok:
 			return archived
 	elif payload.scope == record_scope:
-		if not replacement_record_sink.is_valid() or replacement_record_sink.call(payload.run, payload.finish) != true:
+		if not replacement_record_sink.is_valid() or replacement_record_sink.call(
+			payload.run, payload.finish, str(payload.replacement_run_id)
+		) != true:
 			return _failure(GameConstants.ERROR_SAVE_IO_ERROR, "error.records.queue_pending")
 	return _save_replacement_record({})
 

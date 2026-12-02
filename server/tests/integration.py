@@ -539,10 +539,10 @@ with tempfile.TemporaryDirectory() as mailbox:
     assert check(administrator.get(route + "/me/matches"))["items"] == []
     print("ADMIN-01 CLI creation, password-only admin login, legacy MFA compatibility, statistics and live role changes passed")
 
-    def snapshot(revision):
+    def snapshot(revision, run_id=run["run_id"]):
         document = {"schema_version": 1, "content_version": run["game_version"], "content_hash": "a" * 64,
-                    "manifest_id": run["manifest_id"], "run_id": run["run_id"], "revision": revision,
-                    "random_state": {}, "payload": {"run": {"run_id": run["run_id"]}, "battle": None,
+                    "manifest_id": run["manifest_id"], "run_id": run_id, "revision": revision,
+                    "random_state": {}, "payload": {"run": {"run_id": run_id}, "battle": None,
                     "terminal_summary": None, "profile_merge_pending": False, "event_log": []}}
         encoded = json.dumps(document, sort_keys=True, separators=(",", ":"))
         document["checksum"] = hashlib.sha256(encoded.encode()).hexdigest()
@@ -574,6 +574,20 @@ with tempfile.TemporaryDirectory() as mailbox:
     assert check(register.get(slot))["cloud_revision"] == 2
     assert check(register.get(slot + "?previous=true"))["cloud_revision"] == 1
     assert check(register.put(slot, json=failed))["cloud_revision"] == 3
+    another_run = {"expected_cloud_revision": 3, "request_id": str(uuid4()),
+                   "snapshot": snapshot(1, replacement_run["run_id"])}
+    conflict = check(second.put(slot, json=another_run), 409)
+    assert conflict["detail"] == "active_run_conflict"
+    assert conflict["current"]["snapshot"] == failed["snapshot"]
+    assert check(register.get(slot))["cloud_revision"] == 3
+    assert check(second.put(slot, json={**another_run, "replaces_run_id": "another_active_run"}), 409)["detail"] == "active_run_conflict"
+    confirmed = {**another_run, "replaces_run_id": run["run_id"]}
+    assert check(second.put(slot, json=confirmed))["cloud_revision"] == 4
+    assert check(second.put(slot, json=confirmed))["cloud_revision"] == 4
+    assert check(register.get(slot + "?previous=true"))["snapshot"] == failed["snapshot"]
+    stale_device = {**failed, "request_id": str(uuid4()), "expected_cloud_revision": 3}
+    assert check(register.put(slot, json=stale_device), 409)["detail"] == "save_conflict"
+    assert check(register.get(slot))["snapshot"] == another_run["snapshot"]
     check(register.request("DELETE", route + "/me", json={"password": password}))
     check(second.get(slot), 401)
     with engine.begin() as db:
