@@ -75,6 +75,7 @@
     const memoryEvents = new Map();
     let guestRecords = new Map();
     let needsUpload = false;
+    let replacementRunId = null;
     const conflicts = new Map();
 
     try {
@@ -186,6 +187,14 @@
     function setStatus(message) {
         status = message;
         if (dialog.open && !authPanels.includes(showing) && showing !== 'privacy') notice.textContent = message;
+    }
+
+    function syncWarning(message) {
+        if (typeof game === 'function' && message) game('sync_warning', message);
+    }
+
+    function clearSyncWarning() {
+        if (typeof game === 'function') game('sync_warning', '');
     }
 
     async function perform(action) {
@@ -349,6 +358,7 @@
         needsUpload = false;
         uploadSince = 0;
         conflicts.clear();
+        replacementRunId = null;
         setStatus('');
         if (user) game('recover_records', '');
         return true;
@@ -1597,6 +1607,7 @@
         }
         remember(slot, remote.cloud_revision, checksum(remote.snapshot));
         conflicts.delete(slot);
+        if (!conflicts.size) clearSyncWarning();
         return true;
     }
 
@@ -1631,8 +1642,13 @@
                     } else conflicts.set(slot, remote);
                 } else conflicts.set(slot, remote);
             }
-            if (conflicts.size) setStatus(statuses.save_conflict);
-            else if (!needsUpload && !status.startsWith('存档无法')) setStatus('云存档已同步。');
+            if (conflicts.size) {
+                setStatus(statuses.save_conflict);
+                syncWarning('云存档冲突：本机与云端进度不同，本机进度暂未上传。请在 设置 → 云存档 选择要保留的版本。');
+            } else {
+                clearSyncWarning();
+                if (!needsUpload && !status.startsWith('存档无法')) setStatus('云存档已同步。');
+            }
         } catch (error) {
             setStatus(statuses[error.message] || '云端暂不可用，本机副本可继续使用。');
         } finally { pullBusy = false; }
@@ -1654,12 +1670,16 @@
         const pending = storageGet(pendingKey, {});
         const requestId = pending.hash === hash && pending.version === version ? pending.id : crypto.randomUUID();
         storageSet(pendingKey, { id: requestId, hash, version });
-        const saved = await request('/me/saves/' + slot, 'PUT', {
-            expected_cloud_revision: version, request_id: requestId, snapshot,
-        }, identity);
+        const payload = { expected_cloud_revision: version, request_id: requestId, snapshot };
+        if (slot === 'current_run' && replacementRunId) payload.replaces_run_id = replacementRunId;
+        const saved = await request('/me/saves/' + slot, 'PUT', payload, identity);
         if (account?.user_id === identity) {
             remember(slot, saved.cloud_revision, hash);
             storageSet(pendingKey, undefined);
+            if (slot === 'current_run') {
+                replacementRunId = null;
+                clearSyncWarning();
+            }
         }
     }
 
@@ -1690,11 +1710,18 @@
                 if (meta.hash === checksum(snapshot)) continue;
                 try { await writeSlot(slot, snapshot, meta.version, id); }
                 catch (error) {
-                    if (error.response?.detail !== 'save_conflict') throw error;
+                    const detail = error.response?.detail;
+                    if (detail !== 'save_conflict' && detail !== 'active_run_conflict') throw error;
                     conflicts.set(slot, error.response.current);
                 }
             }
-            setStatus(conflicts.size ? statuses.save_conflict : '云存档已同步。');
+            if (conflicts.size) {
+                setStatus(statuses.save_conflict);
+                syncWarning('云存档冲突：云端已有另一局或另一台设备的进度，本机进度暂未上传。请在 设置 → 云存档 选择版本。');
+            } else {
+                setStatus('云存档已同步。');
+                clearSyncWarning();
+            }
         } catch (error) {
             setStatus(statuses[error.message] || '本机已保存 · 等待网络恢复');
             if (account?.user_id === id && error.status !== 401 && (!error.status || error.status >= 500)) {
@@ -1732,6 +1759,8 @@
                 if (acceptSave(slot, remote)) await showSaves();
             });
             button('保留本机版本并上传', card, async () => {
+                // This is the explicit user choice to replace the stored run.
+                if (slot === 'current_run' && remote.run_id) replacementRunId = remote.run_id;
                 await writeSlot(slot, local, remote.cloud_revision, account.user_id);
                 conflicts.delete(slot);
                 await showSaves();
@@ -1969,6 +1998,9 @@
         },
         saved() { scheduleUpload(false); },
         priority() { scheduleUpload(true); },
+        expectReplacement(runId) {
+            replacementRunId = typeof runId === 'string' && runId ? runId : null;
+        },
         openAccount(registering) {
             if (menuState === 'unavailable') { void boot(); return; }
             if (menuState === 'checking') return;

@@ -53,6 +53,7 @@ var _damage_layer: Control
 var _waiting_for_battle := false
 var _remembered_choice: Dictionary = {}
 var _save_status := "尚无本次会话的手动保存结果"
+var _web_sync_warning := ""
 var _ui_feedback: Label
 var _ui_feedback_generation := 0
 var _compendium_state: Dictionary = {}
@@ -355,10 +356,16 @@ func refresh() -> void:
 			]
 		)
 	_notice_label.text = notice
+	if not _web_sync_warning.is_empty():
+		_notice_label.text = (
+			_notice_label.text + " · " if not _notice_label.text.is_empty() else ""
+		) + _web_sync_warning
 	_notice_label.add_theme_color_override(
-		"font_color", UiStyle.RED.lightened(.3) if last_error != null else Color("c5cbbd")
+		"font_color",
+		UiStyle.RED.lightened(.3) if last_error != null
+		else (UiStyle.GOLD if not _web_sync_warning.is_empty() else Color("c5cbbd"))
 	)
-	if screen == "battle" and last_error != null:
+	if screen == "battle" and (last_error != null or not _web_sync_warning.is_empty()):
 		_notice_label.visible = true
 		_notice_label.custom_minimum_size.y = 28
 	if (
@@ -447,6 +454,14 @@ func receive_web_records(token: String, data: Dictionary) -> void:
 		page.receive_records(token, data)
 
 
+func show_web_sync_warning(text: String) -> void:
+	var normalized := text.strip_edges()
+	if normalized == _web_sync_warning:
+		return
+	_web_sync_warning = normalized
+	refresh()
+
+
 func set_web_account_state(state: String, registration: bool, nickname: String, message: String, role: String = "") -> void:
 	web_account_state = state
 	web_team_tools_available = state == "ready" and role == "admin"
@@ -479,8 +494,9 @@ func _set_battle_frame(battle: bool) -> void:
 		_frame_margin.add_theme_constant_override("margin_" + side, 0)
 	_frame_column.add_theme_constant_override("separation", 0)
 	_status_label.visible = false
-	_notice_label.visible = last_error != null
-	_notice_label.custom_minimum_size.y = 28 if last_error != null else 0
+	var show_notice := last_error != null or not _web_sync_warning.is_empty()
+	_notice_label.visible = show_notice
+	_notice_label.custom_minimum_size.y = 28 if show_notice else 0
 	if battle:
 		_frame_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		# Apply the hidden header/footer and panel style before the hand is

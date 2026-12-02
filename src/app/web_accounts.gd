@@ -44,6 +44,9 @@ func _run_recorded(kind: String, run: Dictionary, detail: Dictionary) -> void:
 
 
 func _queue_replacement(run: Dictionary, detail: Dictionary) -> bool:
+	var run_id := str(run.get("run_id", ""))
+	if not run_id.is_empty():
+		_bridge.expectReplacement(run_id)
 	return _bridge.record("finish", JSON.stringify(run), JSON.stringify(detail)) == true
 
 
@@ -74,6 +77,8 @@ func _dispatch(args: Array) -> Variant:
 					shell.receive_web_records(argument, data)
 		"play_confirmed":
 			shell.resolve_web_play(argument == "true")
+		"sync_warning":
+			shell.show_web_sync_warning(argument)
 		"erase":
 			if not _valid_account_id(argument) or argument != _account_id or session.get_view().run_id != null:
 				return false
