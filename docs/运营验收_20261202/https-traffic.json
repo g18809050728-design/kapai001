@@ -1,0 +1,30 @@
+{
+  "source": "retained nginx access.log and rotations",
+  "window_beijing": [
+    "2026-11-27T00:00:00+08:00",
+    "2026-12-02T22:15:29+08:00"
+  ],
+  "method": "successful POST responses, including retries and test traffic",
+  "daily": [
+    {
+      "day": "2026-11-27",
+      "endpoint": "/api/v1/feedback",
+      "http_2xx": 7
+    },
+    {
+      "day": "2026-11-27",
+      "endpoint": "/api/v1/matches/start",
+      "http_2xx": 9
+    },
+    {
+      "day": "2026-11-28",
+      "endpoint": "/api/v1/feedback",
+      "http_2xx": 1
+    },
+    {
+      "day": "2026-11-28",
+      "endpoint": "/api/v1/matches/start",
+      "http_2xx": 15
+    }
+  ]
+}

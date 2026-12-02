@@ -1,0 +1,159 @@
+{
+  "database": {
+    "name": "kapai_prod",
+    "mysql": "8.0.45"
+  },
+  "migration": "0009_match_details",
+  "captured_at_beijing": "2026-12-02T22:35:11.872254",
+  "window_beijing": [
+    "2026-11-27T00:00:00+08:00",
+    "2026-12-02T22:15:29+08:00"
+  ],
+  "accounts_by_cohort": [
+    {
+      "cohort": "admin",
+      "accounts": 1,
+      "activated": 1,
+      "activated_in_window": 0,
+      "latest_login_in_window": 1
+    },
+    {
+      "cohort": "player",
+      "accounts": 6,
+      "activated": 6,
+      "activated_in_window": 4,
+      "latest_login_in_window": 3
+    },
+    {
+      "cohort": "seed",
+      "accounts": 21,
+      "activated": 21,
+      "activated_in_window": 21,
+      "latest_login_in_window": 0
+    }
+  ],
+  "play_by_cohort": [
+    {
+      "cohort": "admin",
+      "starting_accounts": 1,
+      "starts": 11,
+      "first_battle_accounts": 1,
+      "first_battles": 2,
+      "finished": 0,
+      "abandoned": 5
+    },
+    {
+      "cohort": "player",
+      "starting_accounts": 3,
+      "starts": 4,
+      "first_battle_accounts": 2,
+      "first_battles": 2,
+      "finished": 0,
+      "abandoned": 0
+    },
+    {
+      "cohort": "seed",
+      "starting_accounts": 21,
+      "starts": 30,
+      "first_battle_accounts": 5,
+      "first_battles": 5,
+      "finished": 3,
+      "abandoned": 9
+    }
+  ],
+  "player_daily_starts": [
+    {
+      "day": "2026-11-27",
+      "starting_accounts": 3,
+      "starts": 4
+    }
+  ],
+  "feedback_by_cohort": [
+    {
+      "cohort": "admin",
+      "category": "bug",
+      "submissions": 1,
+      "submitting_accounts": 1
+    },
+    {
+      "cohort": "player",
+      "category": "bug",
+      "submissions": 5,
+      "submitting_accounts": 1
+    },
+    {
+      "cohort": "player",
+      "category": "other",
+      "submissions": 1,
+      "submitting_accounts": 1
+    },
+    {
+      "cohort": "player",
+      "category": "suggestion",
+      "submissions": 1,
+      "submitting_accounts": 1
+    }
+  ],
+  "feedback_total": {
+    "submissions": 8,
+    "submitting_accounts": 3,
+    "player_submitting_accounts": 2,
+    "player_submissions": 7
+  },
+  "bug_sources": {
+    "BUG-01": {
+      "feedback_id": "6f48b2e2-1b71-4527-9115-1cb28c01a581",
+      "category": "bug",
+      "title": "多设备同时游玩造成的多对局问题",
+      "build_version": "20261128-record-resources-settings",
+      "created_at_beijing": "2026-11-28 12:43:57.806310",
+      "cohort": "admin",
+      "attachments": 0
+    },
+    "BUG-02": {
+      "feedback_id": "1e2cedcb-b4d3-44a9-a614-b1636237387c",
+      "category": "other",
+      "title": "本机账号密码会自动保存",
+      "build_version": "20261127-player-feedback",
+      "created_at_beijing": "2026-11-27 15:25:15.649245",
+      "cohort": "player",
+      "attachments": 0
+    },
+    "BUG-03": {
+      "feedback_id": "b4b8e4e8-aa9d-4647-973a-24510211f550",
+      "category": "bug",
+      "title": "卡牌结算栏消失",
+      "build_version": "20261127-player-feedback",
+      "created_at_beijing": "2026-11-27 15:23:03.951861",
+      "cohort": "player",
+      "attachments": 0
+    },
+    "BUG-04": {
+      "feedback_id": "ac8ac4cf-2d0a-4c87-bcf1-17ab9e5418be",
+      "category": "bug",
+      "title": "游戏内战斗记录是滚木",
+      "build_version": "20261127-player-feedback",
+      "created_at_beijing": "2026-11-27 15:20:47.706088",
+      "cohort": "player",
+      "attachments": 0
+    },
+    "BUG-05": {
+      "feedback_id": "a2ce1df9-1db8-4e85-87ab-12252c245a41",
+      "category": "bug",
+      "title": "游戏卡顿",
+      "build_version": "20261127-player-feedback",
+      "created_at_beijing": "2026-11-27 15:19:18.570572",
+      "cohort": "player",
+      "attachments": 0
+    },
+    "BUG-06": {
+      "feedback_id": "ace332fe-31c0-408f-97b6-582f40434ac9",
+      "category": "bug",
+      "title": "签到表没有ui",
+      "build_version": "20261127-player-feedback",
+      "created_at_beijing": "2026-11-27 15:13:44.220725",
+      "cohort": "player",
+      "attachments": 0
+    }
+  }
+}

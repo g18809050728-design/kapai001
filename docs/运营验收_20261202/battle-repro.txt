@@ -1,0 +1,31 @@
+fa4871c / before / Godot Xvfb 1280x800
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 23.1.4 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 15.0.7, 256 bits)
+WARNING: Started the engine as `root`/superuser. This is a security risk, and subsystems like audio may not work correctly.
+Set the environment variable `GODOT_SILENCE_ROOT_WARNING` to 1 to silence this warning.
+     at: setup2 (main/main.cpp:3581)
+
+TC-06 {"card":"X03","detail":"签到表\n策略 · 专注 0 · 自身\n不可主动打出","disabled":true,"summary":""}
+TC-03 {"after_drag":"","before_drag":"阶段更新","dragged":true,"visible_after":false}
+TC-04 {"rendered_history_rows":32,"status_row":"status_changed","toast":"battle_finished（won）"}
+TC-05 {"max_us":456026,"median_us":351555,"min_us":328688,"pairs":20,"stage_and_toolbar_preserved":false}
+RESULT {"failures":[],"phase":"before"}
+exit_code=0
+
+cba5747 / after / Godot Xvfb 1280x800
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 23.1.4 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 15.0.7, 256 bits)
+WARNING: Started the engine as `root`/superuser. This is a security risk, and subsystems like audio may not work correctly.
+Set the environment variable `GODOT_SILENCE_ROOT_WARNING` to 1 to silence this warning.
+     at: setup2 (main/main.cpp:3581)
+
+TC-06 {"card":"X03","detail":"签到表\n策略 · 专注 0 · 自身\n不可主动打出\n这张牌没有可执行效果，只能占用手牌。","disabled":true,"summary":"占用手牌，无法主动打出"}
+TC-03 {"after_drag":"阶段更新","before_drag":"阶段更新","dragged":true,"visible_after":true}
+TC-04 {"rendered_history_rows":32,"status_row":"状态变化","toast":"战斗胜利"}
+TC-05 {"max_us":30205,"median_us":25690,"min_us":24335,"pairs":20,"stage_and_toolbar_preserved":true}
+RESULT {"failures":[],"phase":"after"}
+exit_code=0

@@ -1,0 +1,36 @@
+2026-12-02 deployment and public pack validation
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+API ready: {"status":"ok","migration":"0009_match_details"}
+active
+active
+active
+active
+2026-12-02 22:15:29 +0800
+Web /var/www/kapai001/releases/20261202-server-bugfixes
+API /opt/kapai-api/releases/20261202-server-bugfixes
+Previous Web /var/www/kapai001/releases/20261128-record-resources-settings
+{
+  "release": "20261202-server-bugfixes",
+  "chunks": 12,
+  "pck_size": 95810856,
+  "pck_sha256": "15b96c985943210cf954d2668d6016a107929e796c4fbe081eecd3ce57660809"
+}
+
+Production API and Chromium validation
+Public MySQL HTTP two sessions: wrong/missing approval 409; explicit replacement 200; stale revision 409; previous backup byte-identical.
+Public Chromium login: default and opt-in hints, real login, request excludes checkbox and local storage excludes password.
+Public Godot Web: two sessions diverged while a real battle was open; warning stayed visible and the explicit local choice uploaded revision 5.
+The temporary production QA account and its cloud saves were removed.
+
+Candidate Chromium mobile touch emulation
+Project bootstrap ready; Godot 4.7.2.stable
+canvas { css: [ 844, 390 ], backing: [ 1266, 585 ], dpr: 3, scale: 1.5 }
+capture entry
+[pid=11585][err] [1202/221348.441571:INFO:CONSOLE:452] "Project bootstrap ready; Godot 4.7.2.stable", source: http://127.0.0.1:35669/game-assets/e962f12ce2577fa5e68f63a0afafabe8f2ca07216c4dd5291e1ba69881aefbca/index.js (452)
+
+Native targeted checks (isolated)
+G7_POINTER_EVIDENCE={"cancel_state_rng":true,"choice_click":true,"failures":[],"no_target_drop":true,"pending_lock":true,"real_input_events":true,"seed":0,"target_drop":true}
+TEXT_EDITOR_CHECKS={"checks":10461,"entities":{"all":600,"cards":174,"characters":4,"glossary":43,"monsters":60,"relics":104,"stories":11,"terms":198,"tutorial":6},"failures":[],"fields":2092,"scope":"entity-first main menu/editor, production definitions, isolated override file; no real save or player override file"}
+current.log:Direction assertions: ["UI followup: all four direction choices fit the visible region","UI followup: all four direction choices fit the visible region"]
+team-baseline.log:Direction assertions: ["UI followup: all four direction choices fit the visible region","UI followup: all four direction choices fit the visible region"]

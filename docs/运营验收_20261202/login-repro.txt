@@ -1,0 +1,9 @@
+20261128-record-resources-settings, archived Web over loopback, Chromium
+Project bootstrap ready; Godot 4.7.2.stable
+TC-02 {"form":null,"identifier":"username","password":"current-password","save_choice":false}
+capture before-login
+Wrapper exit: 143 after the attribute assertions and screenshot completed.
+
+20261202-server-bugfixes, real public HTTPS and isolated test account, Chromium
+Public Chromium login: default and opt-in hints, real login, request excludes checkbox and local storage excludes password.
+The temporary production QA account and its cloud saves were removed.
