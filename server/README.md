@@ -50,4 +50,6 @@ Web 构建通过 `KAPAI_BUILD_VERSION=版本 sh tools/export_web.sh <目录>` �
 
 使用受保护的客户端配置文件和 `mysqldump --single-transaction --no-tablespaces` 备份，再将备份恢复到独立库，核对迁移版本、表、数据和外键。部署时为生产安排加密备份存储与轮转，本地阶段使用空库和测试数据演练。每日 `python -m kapai.manage prune` 处理过期会话、令牌、90 天事件和 30 天幂等回执。对局表保留首战、结算等里程碑用于长期统计。每份云快照限 4 MiB。云版本保留当前与上一份，终局历史另外保留摘要。删账号会清理账号云档和单人对局历史。
 
+正式库的迁移 SQL、恢复步骤和只读分析查询见 [数据库迁移与分析](../sql/README.md)。
+
 运行内测 API 集成测试时安装 `httpx`，将开发库应用凭据加载到环境，从项目根目录执行 `PYTHONPATH=server python server/tests/integration.py`。测试使用临时邮件目录和随机测试账号。
