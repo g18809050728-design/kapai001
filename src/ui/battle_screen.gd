@@ -783,8 +783,9 @@ func _update_pointer(delta: float) -> void:
 		)
 		card.scale = card.scale.lerp(Vector2.ONE * card.home_scale * (1.16 if raised else 1.0), minf(1, delta * 18))
 		card.z_index = 60 if raised else card.home_order
-		card.highlighted = raised
-		card.queue_redraw()
+		if card.highlighted != raised:
+			card.highlighted = raised
+			card.queue_redraw()
 	if is_instance_valid(_hovered_card) and not _hover_pinned:
 		_hover_target = _card_hover_target(_hovered_card)
 	var card_uid := str(_hover_target.get("uid", "")) if _is_card_detail(_hover_target) else ""
@@ -1629,6 +1630,8 @@ func _target_at(point: Vector2) -> String:
 func _finish_drag(point: Vector2) -> void:
 	var local := _stage.get_global_transform_with_canvas().affine_inverse() * point
 	var target := _target_at(point)
+	if is_instance_valid(_pointer_card):
+		_pointer_card.modulate.a = 1.0
 	_pointer_card = null
 	_dragging = false
 	if is_instance_valid(_drag_ghost):
@@ -1688,7 +1691,7 @@ func _on_card_pressed(card_id: String) -> void:
 		_emit_draft(_preview_draft)
 		return
 	_feedback_text = "" if UiStyle.web_touch and _may_select(_active_preview) and not _required(_active_preview).is_empty() else _preview_error(_active_preview)
-	_render_from_local()
+	_render_selection()
 
 
 func _on_task_pressed(task_id: String) -> void:
@@ -1723,7 +1726,7 @@ func _on_unit_pressed(unit_id: String) -> void:
 	else:
 		_selected_unit_id = unit_id
 		_selected_card_id = ""
-		_render_from_local()
+		_render_selection()
 
 
 func _try_complete_preview() -> void:
@@ -1732,7 +1735,7 @@ func _try_complete_preview() -> void:
 		_emit_draft(_preview_draft)
 	else:
 		_feedback_text = _preview_error(_active_preview)
-		_render_from_local()
+		_render_selection()
 
 
 func _emit_draft(draft: Dictionary) -> void:
@@ -1746,7 +1749,7 @@ func _emit_draft(draft: Dictionary) -> void:
 	var quote: Variant = _preview(draft)
 	if not _preview_can_submit(quote):
 		_feedback_text = _preview_error(quote)
-		_render_from_local()
+		_render_selection()
 		return
 	_feedback_text = ""
 	_last_action = draft.duplicate(true)
@@ -1813,7 +1816,16 @@ func _cancel_selection() -> void:
 	_active_preview = null
 	_preview_draft = {}
 	_feedback_text = ""
-	_render_from_local()
+	_dragging = false
+	if is_instance_valid(_pointer_card):
+		_pointer_card.modulate.a = 1.0
+	_pointer_card = null
+	if is_instance_valid(_drag_ghost):
+		if is_instance_valid(_drag_ghost.get_parent()):
+			_drag_ghost.get_parent().remove_child(_drag_ghost)
+		_drag_ghost.queue_free()
+	_drag_ghost = null
+	_render_selection()
 	local_selection_changed.emit(selection_snapshot())
 
 
@@ -2110,6 +2122,33 @@ func _set_enabled(uid: String, enabled: bool, reason: String) -> void:
 func _render_from_local() -> void:
 	var current := view.duplicate(true)
 	render(current)
+
+
+## Selection changes only affect card/target highlights, gating and the hint.
+## Rebuilding the whole battlefield here costs ~80-100ms on the probe; update
+## the existing controls instead so click/drag stays inside a frame budget.
+func _render_selection() -> void:
+	# A full rebuild used to reset the hover target. Keep keyboard selection
+	# deterministic too: the next motion frame will rebuild hover if needed.
+	# A closed deck panel returns focus to its opener, which must not outrank
+	# the card just selected when the player presses I.
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused is BattlePileButton:
+		focused.release_focus()
+	_hover_target = {}
+	_hovered_card = null
+	_sync_card_visuals()
+	_apply_preview_gating()
+	_apply_lock_state()
+	if is_instance_valid(_hint_label):
+		_hint_label.text = BattleLayout.new()._hint_for(self)
+	var cancel := _buttons.get("battle:cancel") as Button
+	if cancel != null:
+		cancel.visible = not _selected_card_id.is_empty() or not _selected_unit_id.is_empty()
+		cancel.disabled = not cancel.visible
+	_update_feedback_label()
+	if is_instance_valid(_hover_panel):
+		_update_hover_window()
 
 
 func _on_event_presented(event: Dictionary, text: String) -> void:

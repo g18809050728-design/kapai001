@@ -57,7 +57,10 @@ workspace.append(notice);
 
 const coarse = matchMedia('(pointer: coarse) and (hover: none)');
 const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
-const renderScale = Math.min(coarse.matches ? 2.5 : 2, Math.max(1, devicePixelRatio));
+// Touch devices pay for every extra backing pixel in WebGL. Keep the mobile
+// canvas at a 1.5x cap so 844x390 stays near 1.25M pixels instead of 2M+;
+// desktop keeps the sharper 2x cap.
+const renderScale = Math.min(coarse.matches ? 1.5 : 2, Math.max(1, devicePixelRatio));
 window.kapaiRenderScale = renderScale;
 window.kapaiMobile = coarse.matches;
 const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
