@@ -514,19 +514,42 @@
     function showLogin(identifier = '') {
         startPanel('login', '登录', flags.cloud ? '登录后可在其他设备继续冒险。' : '');
         const form = element('form', '', body);
+        form.autocomplete = 'off';
         const identity = field(form, '用户名或邮箱', 'identifier', 'text', identifier);
-        identity.autocomplete = 'username';
+        identity.autocomplete = 'off';
         identity.autocapitalize = 'none';
         identity.spellcheck = false;
         identity.maxLength = 254;
         const password = passwordField(form, '密码', 'password');
+        // Browser password managers save credentials by default when a login
+        // form declares username/current-password. Keep that opt-in so a shared
+        // device does not retain the password unless the player asks for it.
+        const rememberLabel = element('label', '', form);
+        rememberLabel.className = 'account-checkbox';
+        const remember = element('input', '', rememberLabel);
+        remember.type = 'checkbox';
+        remember.name = 'remember_password';
+        remember.checked = storageGet('password-save-opt-in', false) === true;
+        rememberLabel.append('在此设备保存登录密码（可选，由浏览器管理）');
+        const applyAutocomplete = () => {
+            identity.autocomplete = remember.checked ? 'username' : 'off';
+            password.autocomplete = remember.checked ? 'current-password' : 'new-password';
+        };
+        remember.addEventListener('change', () => {
+            storageSet('password-save-opt-in', remember.checked);
+            applyAutocomplete();
+        });
+        applyAutocomplete();
         if (flags.reset) {
             const recovery = textButton('忘记密码？', password.closest('.account-field'),
                 () => showForgot(identity.value.includes('@') ? identity.value : ''));
             recovery.classList.add('account-recovery');
         }
         formSubmit(form, '登录', async values => {
-            const user = await request('/auth/login', 'POST', { ...values, identifier: values.identifier.trim() }, '');
+            const { remember_password, ...credentials } = values;
+            const user = await request('/auth/login', 'POST', {
+                ...credentials, identifier: credentials.identifier.trim(),
+            }, '');
             password.value = '';
             await finishSignIn(user);
         });
