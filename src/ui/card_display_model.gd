@@ -43,7 +43,7 @@ static func from_card(data: Dictionary, definition_id: String = "") -> Dictionar
 	if face.get("exam_substituted", false) or face.get("exam_substitution_applied", false):
 		timing += " · 考试"
 	var summary := face_summary(face, id)
-	return {"id": id, "name": UiStyle.label(id).split("：")[0], "cost": data.get("effective_cost", face.get("cost", "—")), "vitality_cost": data.get("effective_vitality_cost", face.get("vitality_cost", 0)), "kind": str(face.get("type", "work")), "category": category, "category_name": CATEGORY_NAMES[category], "rarity": str(face.get("rarity", "common")), "target": target, "timing": timing, "summary": summary, "requirements": UiStyle.describe_conditions(face.get("requirements", [])), "tags": " · ".join(tags), "detail": face.duplicate(true)}
+	return {"id": id, "name": UiStyle.label(id).split("：")[0], "cost": data.get("effective_cost", face.get("cost", "—")), "vitality_cost": data.get("effective_vitality_cost", face.get("vitality_cost", 0)), "kind": str(face.get("type", "work")), "category": category, "category_name": CATEGORY_NAMES[category], "rarity": str(face.get("rarity", "common")), "target": target, "timing": timing, "summary": summary, "requirements": UiStyle.describe_conditions(face.get("requirements", [])), "tags": " · ".join(tags), "unplayable": bool(face.get("unplayable", false)), "detail": face.duplicate(true)}
 
 
 ## The face body reads the editable "说明" text (user edit, bundled default,
@@ -68,7 +68,15 @@ static func face_summary(face: Dictionary, definition_id: String = "") -> String
 			continue
 		kept.append(str(line))
 	if kept.is_empty():
-		return UiContentText.card_summary(face)
+		# Effect-less cards (temporary burdens) still need a readable line. The
+		# description is authored content; the summary is the last fallback.
+		var description := str(face.get("description", "")).strip_edges()
+		if not description.is_empty():
+			return description
+		var generated := UiContentText.card_summary(face)
+		if generated.is_empty() and bool(face.get("unplayable", false)):
+			return "占用手牌，无法主动打出"
+		return generated
 	return "\n".join(kept)
 
 

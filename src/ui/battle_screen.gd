@@ -1159,7 +1159,7 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 		"%s · %s · 专注 %s"
 		% [UiStyle.label(definition_id), UiStyle.label(card_type), data.get("effective_cost", "—")]
 	)
-	var effect_text := UiContentText.card_summary(face)
+	var effect_text := CardDisplayModel.face_summary(face, definition_id)
 	if effect_text.is_empty():
 		effect_text = str(data.get("description", ""))
 	if not effect_text.is_empty():
@@ -1170,6 +1170,16 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 	detail_data["cost"] = data.get("effective_cost", detail_data.get("cost", 0))
 	detail_data["vitality_cost"] = data.get("effective_vitality_cost", detail_data.get("vitality_cost", 0))
 	var body := UiContentText.describe_battle_card(detail_data)
+	var description := str(detail_data.get("description", "")).strip_edges()
+	if not description.is_empty() and not body.contains(description):
+		body += "\n" + description
+	var effect_free := (
+		UiContentText.card_summary(face).is_empty()
+		and _dict(face.get("ability", {})).is_empty()
+		and _dict(face.get("chapter", {})).is_empty()
+	)
+	if effect_free and bool(face.get("unplayable", false)) and not body.contains("没有可执行效果"):
+		body += "\n这张牌没有可执行效果，只能占用手牌。"
 	var terms := _card_terms(face, card_type)
 	var meta := "%s · 专注 %s" % [UiStyle.label(card_type), data.get("effective_cost", "—")]
 	if int(data.get("effective_vitality_cost", 0)) > 0:

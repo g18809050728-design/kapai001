@@ -78,6 +78,8 @@ static func paint(canvas: Control, bounds: Rect2, data: Dictionary, selected: bo
 		summary = "需："+requirements+"\n"+summary
 	if int(data.get("vitality_cost",0)) > 0:
 		summary = "支付%d精力\n" % data.vitality_cost + summary
+	if summary.strip_edges().is_empty():
+		summary = "无效果 · 无法主动打出" if bool(data.get("unplayable", false)) else "暂无效果说明"
 	var paragraph := TextParagraph.new()
 	paragraph.add_string(summary,font,roundi(15 * minf(UiStyle.text_scale, 1.2)) if hand else 13)
 	paragraph.width = 134
@@ -184,6 +186,8 @@ static func _paint_touch_card(canvas: Control, bounds: Rect2, data: Dictionary, 
 		summary = "需：" + str(data.requirements) + "\n" + summary
 	if int(data.get("vitality_cost", 0)) > 0:
 		summary = "支付%d精力\n" % data.vitality_cost + summary
+	if summary.strip_edges().is_empty():
+		summary = "无效果 · 无法主动打出" if bool(data.get("unplayable", false)) else "暂无效果说明"
 	var paragraph := TextParagraph.new()
 	paragraph.add_string(summary, font, pixels)
 	paragraph.width = bounds.size.x - 12
