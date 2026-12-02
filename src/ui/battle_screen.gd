@@ -18,7 +18,10 @@ const EFFECT_SPEED := 4.0
 const END_TURN_INTERVAL_MS := 600
 
 var _animator: BattleEventAnimator
+## Transient selection/error text. It must not erase the last settlement
+## notice; _event_notice_text keeps that line for the next render.
 var _feedback_text: String = ""
+var _event_notice_text: String = ""
 var _feedback_label: Label
 var _task_event_notices := PackedStringArray()
 var _panel_text: String = ""
@@ -202,6 +205,7 @@ func render(data: Dictionary) -> void:
 		_replace_unit_id = ""
 		_active_preview = null
 		_preview_draft = {}
+		_feedback_text = ""
 		if _inspect_open:
 			_panel_text = ""
 			_detail_terms.clear()
@@ -324,7 +328,7 @@ func display_snapshot() -> Dictionary:
 		"zone_counts": _dict(view.get("zone_counts")),
 		"zones_public": _dict(view.get("zones_public")),
 		"event_log": _array(view.get("event_log")).duplicate(true),
-		"feedback": _feedback_text,
+		"feedback": _visible_feedback(),
 		"panel": _panel_text,
 		"seen_events": _animator.seen_snapshot(),
 		"active_visual_effects": _active_visual_effect_count(),
@@ -2118,12 +2122,19 @@ func _on_event_presented(event: Dictionary, text: String) -> void:
 			audio.play_deadline(int(_dict(event.get("data")).get("after", 0)))
 		else:
 			audio.play_event(str(event.get("type", "")))
-	_feedback_text = text
+	# A settlement notice is history, not a transient selection hint. Keep it
+	# separately so cancel/selection edits cannot make the notice disappear.
+	_event_notice_text = text
+	_feedback_text = ""
 	_update_feedback_label()
 
 
 func _visible_feedback() -> String:
-	return _feedback_text if _task_event_notices.is_empty() else "  ·  ".join(_task_event_notices)
+	if not _task_event_notices.is_empty():
+		return "  ·  ".join(_task_event_notices)
+	if not _feedback_text.is_empty():
+		return _feedback_text
+	return _event_notice_text
 
 
 func _update_feedback_label() -> void:
