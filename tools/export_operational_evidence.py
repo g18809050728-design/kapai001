@@ -37,14 +37,15 @@ def main():
         "end": args.end.astimezone(timezone.utc).replace(tzinfo=None),
         **synthetic,
     }
-    cohort = f"""
+    current_cohort = f"""
         SELECT user_id, activated_at, last_login_at,
                CASE WHEN user_id IN ({seed_params}) THEN 'seed'
                     WHEN role = 'admin' THEN 'admin'
                     WHEN REGEXP_LIKE(username, '^(qa|test|smoke|integration)_', 'i') THEN 'test_prefix'
                     ELSE 'player' END AS cohort
-        FROM users WHERE created_at < :end
+        FROM users
     """
+    cohort = current_cohort + " WHERE created_at < :end"
     runs = """
         SELECT m.*, p.user_id, u.cohort
         FROM matches m JOIN match_players p ON p.match_id=m.match_id AND p.seat_no=1
@@ -62,6 +63,24 @@ def main():
             "migration": rows("SELECT version_num FROM alembic_version")[0]["version_num"],
             "captured_at_beijing": rows("SELECT UTC_TIMESTAMP(6) + INTERVAL 8 HOUR AS captured_at")[0]["captured_at"].isoformat(),
             "window_beijing": [t.astimezone(BEIJING).isoformat() for t in (args.start, args.end)],
+            "database_totals_at_capture": rows("""
+                SELECT (SELECT COUNT(*) FROM users) AS accounts,
+                    (SELECT COUNT(activated_at) FROM users) AS activated_accounts,
+                    (SELECT COUNT(DISTINCT user_id) FROM match_players) AS accounts_with_match,
+                    COUNT(*) AS matches,
+                    COUNT(CASE WHEN status='active' THEN 1 END) AS active_matches,
+                    COUNT(CASE WHEN status='finished' THEN 1 END) AS finished_matches,
+                    COUNT(CASE WHEN status='abandoned' THEN 1 END) AS abandoned_matches
+                FROM matches
+            """)[0],
+            "database_totals_by_cohort_at_capture": rows(f"""
+                WITH account_cohort AS ({current_cohort})
+                SELECT u.cohort, COUNT(DISTINCT u.user_id) AS accounts,
+                    COUNT(DISTINCT p.user_id) AS accounts_with_match,
+                    COUNT(DISTINCT p.match_id) AS matches
+                FROM account_cohort u LEFT JOIN match_players p ON p.user_id=u.user_id AND p.seat_no=1
+                GROUP BY u.cohort ORDER BY u.cohort
+            """),
             "accounts_by_cohort": rows(f"""
                 WITH account_cohort AS ({cohort})
                 SELECT cohort, COUNT(*) AS accounts,

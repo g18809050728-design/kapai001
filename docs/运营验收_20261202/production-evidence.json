@@ -4,10 +4,39 @@
     "mysql": "8.0.45"
   },
   "migration": "0009_match_details",
-  "captured_at_beijing": "2026-12-02T22:35:11.872254",
+  "captured_at_beijing": "2026-12-02T22:46:55.013955",
   "window_beijing": [
     "2026-11-27T00:00:00+08:00",
     "2026-12-02T22:15:29+08:00"
+  ],
+  "database_totals_at_capture": {
+    "accounts": 28,
+    "activated_accounts": 28,
+    "accounts_with_match": 27,
+    "matches": 51,
+    "active_matches": 33,
+    "finished_matches": 3,
+    "abandoned_matches": 15
+  },
+  "database_totals_by_cohort_at_capture": [
+    {
+      "cohort": "admin",
+      "accounts": 1,
+      "accounts_with_match": 1,
+      "matches": 14
+    },
+    {
+      "cohort": "player",
+      "accounts": 6,
+      "accounts_with_match": 5,
+      "matches": 7
+    },
+    {
+      "cohort": "seed",
+      "accounts": 21,
+      "accounts_with_match": 21,
+      "matches": 30
+    }
   ],
   "accounts_by_cohort": [
     {
