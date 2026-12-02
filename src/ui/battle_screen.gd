@@ -2789,7 +2789,7 @@ func _event_text(event: Dictionary) -> String:
 	return (
 		"%s%s%s"
 		% [
-			UiStyle.label(type),
+			BattleEventText.display_name(type),
 			" · " + UiStyle.label(source) if not source.is_empty() else "",
 			suffix
 		]

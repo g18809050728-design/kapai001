@@ -364,11 +364,11 @@ static func event_text(event: Dictionary) -> String:
 	var kind := str(event.get("type", "event"))
 	var values: Dictionary = event.get("data", {})
 	if kind == "battle_finished":
-		return BattleEventAnimator.battle_result_text(values)
+		return BattleEventText.battle_result_text(values)
 	var titles := {"completion_applied": "完成量结算", "pressure_applied": "压力结算", "card_played": "打出卡牌", "resource_changed": "资源变化", "ddl_ticked": "DDL推进", "round_started": "回合开始", "battle_finished": "战斗结束", "battle_started": "战斗开始", "task_completed": "任务完成", "task_advanced": "进入下一阶段", "card_drawn": "抽牌", "card_moved": "卡牌移动", "relic_triggered": "饰品触发", "node_entered": "进入房间", "node_completed": "完成房间", "item_purchased": "购买商品", "event_resolved": "事件选择", "campaign_reward_claimed": "学年选择", "year_completed": "学年完成", "run_started": "冒险开始"}
-	# Prefer the shared label table so the log and the battle notice agree.
-	var text := UiStyle.label(kind)
-	if text == kind and titles.has(kind):
+	# The battle event table and the log must use the same display names.
+	var text := BattleEventText.display_name(kind)
+	if text == "事件" and titles.has(kind):
 		text = str(titles[kind])
 	var source := str(event.get("source_label", event.get("source_id", "")))
 	if not source.is_empty():

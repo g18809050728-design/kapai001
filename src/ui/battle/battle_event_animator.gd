@@ -130,13 +130,13 @@ func _describe(event: Dictionary) -> String:
 	var kind := str(event.get("type", "unknown"))
 	var data: Dictionary = event.get("data", {}) if event.get("data", {}) is Dictionary else {}
 	if kind == "battle_finished":
-		return battle_result_text(data)
+		return BattleEventText.battle_result_text(data)
 	var source := str(event.get("source_label", event.get("source_id", "")))
 	var targets: Array = event.get("target_labels", event.get("target_ids", []))
 	var target_text := "、".join(
 		PackedStringArray(targets.map(func(value): return UiStyle.label(str(value))))
 	)
-	var text := UiStyle.label(kind)
+	var text := BattleEventText.display_name(kind)
 	if not source.is_empty():
 		text += " · " + UiStyle.label(source)
 	if not target_text.is_empty():
@@ -148,17 +148,3 @@ func _describe(event: Dictionary) -> String:
 		if amount != null and not str(amount).is_empty():
 			text += "（%s）" % str(amount)
 	return text
-
-
-static func battle_result_text(data: Dictionary) -> String:
-	if str(data.get("result", "")) == "won":
-		return "战斗胜利"
-	var reason := str(data.get("reason", ""))
-	var reason_text := str(
-		{
-			"deadline_expired": "DDL 已到期",
-			"vitality_depleted": "精力耗尽",
-			"battle_lost": "战斗失败",
-		}.get(reason, "")
-	)
-	return "战斗失败" if reason_text.is_empty() else "战斗失败 · " + reason_text
