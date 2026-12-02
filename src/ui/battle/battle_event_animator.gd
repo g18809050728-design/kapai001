@@ -129,6 +129,8 @@ func _event_dictionary(raw: Variant, ordinal: int) -> Dictionary:
 func _describe(event: Dictionary) -> String:
 	var kind := str(event.get("type", "unknown"))
 	var data: Dictionary = event.get("data", {}) if event.get("data", {}) is Dictionary else {}
+	if kind == "battle_finished":
+		return battle_result_text(data)
 	var source := str(event.get("source_label", event.get("source_id", "")))
 	var targets: Array = event.get("target_labels", event.get("target_ids", []))
 	var target_text := "、".join(
@@ -140,7 +142,23 @@ func _describe(event: Dictionary) -> String:
 	if not target_text.is_empty():
 		text += " → " + target_text
 	if not data.is_empty():
-		var amount: Variant = data.get("amount", data.get("delta", data.get("result", "")))
-		if not str(amount).is_empty():
+		# Settled resource/status events carry their own Chinese line in the
+		# event data; only append generic numeric deltas here.
+		var amount: Variant = data.get("amount", data.get("delta", null))
+		if amount != null and not str(amount).is_empty():
 			text += "（%s）" % str(amount)
 	return text
+
+
+static func battle_result_text(data: Dictionary) -> String:
+	if str(data.get("result", "")) == "won":
+		return "战斗胜利"
+	var reason := str(data.get("reason", ""))
+	var reason_text := str(
+		{
+			"deadline_expired": "DDL 已到期",
+			"vitality_depleted": "精力耗尽",
+			"battle_lost": "战斗失败",
+		}.get(reason, "")
+	)
+	return "战斗失败" if reason_text.is_empty() else "战斗失败 · " + reason_text
