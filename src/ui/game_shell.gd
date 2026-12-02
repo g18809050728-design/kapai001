@@ -8,7 +8,9 @@ signal web_guest_requested
 signal web_guest_logout_requested
 signal web_play_requested(developer_tools: bool)
 signal web_section_requested(section: String)
+signal web_records_requested(token: String, offset: int, match_id: String)
 
+const RecordsPage = preload("res://src/ui/records_page.gd")
 const BattleDamagePopup = preload("res://src/ui/battle/battle_damage_popup_layer.gd")
 const DEVELOPER_TOOL_ACTIONS := ["ui.test_room", "ui.text_editor"]
 const WEB_PLAY_ACTIONS := ["ui.new_run", "ui.start_run", "ui.retry", "ui.continue", "ui.start_battle", "ui.resume_battle", "ui.test_room", "ui.text_editor"]
@@ -51,6 +53,7 @@ var _damage_layer: Control
 var _waiting_for_battle := false
 var _remembered_choice: Dictionary = {}
 var _save_status := "尚无本次会话的手动保存结果"
+var _web_sync_warning := ""
 var _ui_feedback: Label
 var _ui_feedback_generation := 0
 var _compendium_state: Dictionary = {}
@@ -64,6 +67,7 @@ var _text_library_loaded := false
 var _quit_dialog: ConfirmationDialog
 var _test_exit_dialog: ConfirmationDialog
 var _test_exit_was_editing := false
+var web_first_play_tutorial := false
 var _tutorial: UiTutorialOverlay
 var _tutorial_mode := ""
 var _tutorial_replay := false
@@ -189,10 +193,12 @@ func refresh() -> void:
 			data.account_message = web_account_message
 			data.registration_available = web_registration_available
 		"records":
-			var records := session.get_game_records()
-			data.records = records.data if records.ok else []
-			data.records_error = "" if records.ok else UiStyle.error_text(records.error)
+			data.records = []
 			data.account_state = web_account_state
+			if web_account_state.is_empty():
+				var records := session.get_game_records()
+				data.records = records.data if records.ok else []
+				data.records_error = "" if records.ok else UiStyle.error_text(records.error)
 		"setup":
 			var options := session.get_setup_options()
 			if not options.ok:
@@ -230,7 +236,7 @@ func refresh() -> void:
 			data = _text_library_cache
 		"settings":
 			if web_account_state in PLAYABLE_ACCOUNT_STATES:
-				data = _storage_view()
+				data = _storage_view(true)
 			data.web_privacy_available = web_privacy_available
 			data.account_state = web_account_state
 			data.settings = {"autosave": session.get_profile().autosave}
@@ -299,7 +305,9 @@ func refresh() -> void:
 				page.tab = str(_compendium_state.get("tab", "cards"))
 				page._states = _compendium_state.states.duplicate(true)
 		elif screen == "records":
-			page = preload("res://src/ui/records_page.gd").new()
+			var records_page := RecordsPage.new()
+			records_page.history_requested.connect(func(token, offset, id): web_records_requested.emit(token, offset, id))
+			page = records_page
 		elif screen == "text_editor":
 			page = UiTextEditorPage.new()
 			if not _text_editor_state.is_empty():
@@ -348,10 +356,16 @@ func refresh() -> void:
 			]
 		)
 	_notice_label.text = notice
+	if not _web_sync_warning.is_empty():
+		_notice_label.text = (
+			_notice_label.text + " · " if not _notice_label.text.is_empty() else ""
+		) + _web_sync_warning
 	_notice_label.add_theme_color_override(
-		"font_color", UiStyle.RED.lightened(.3) if last_error != null else Color("c5cbbd")
+		"font_color",
+		UiStyle.RED.lightened(.3) if last_error != null
+		else (UiStyle.GOLD if not _web_sync_warning.is_empty() else Color("c5cbbd"))
 	)
-	if screen == "battle" and last_error != null:
+	if screen == "battle" and (last_error != null or not _web_sync_warning.is_empty()):
 		_notice_label.visible = true
 		_notice_label.custom_minimum_size.y = 28
 	if (
@@ -435,6 +449,19 @@ func tutorial_state() -> Dictionary:
 	return state
 
 
+func receive_web_records(token: String, data: Dictionary) -> void:
+	if page is RecordsPage:
+		page.receive_records(token, data)
+
+
+func show_web_sync_warning(text: String) -> void:
+	var normalized := text.strip_edges()
+	if normalized == _web_sync_warning:
+		return
+	_web_sync_warning = normalized
+	refresh()
+
+
 func set_web_account_state(state: String, registration: bool, nickname: String, message: String, role: String = "") -> void:
 	web_account_state = state
 	web_team_tools_available = state == "ready" and role == "admin"
@@ -467,8 +494,9 @@ func _set_battle_frame(battle: bool) -> void:
 		_frame_margin.add_theme_constant_override("margin_" + side, 0)
 	_frame_column.add_theme_constant_override("separation", 0)
 	_status_label.visible = false
-	_notice_label.visible = last_error != null
-	_notice_label.custom_minimum_size.y = 28 if last_error != null else 0
+	var show_notice := last_error != null or not _web_sync_warning.is_empty()
+	_notice_label.visible = show_notice
+	_notice_label.custom_minimum_size.y = 28 if show_notice else 0
 	if battle:
 		_frame_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		# Apply the hidden header/footer and panel style before the hand is
@@ -482,8 +510,8 @@ func _set_battle_frame(battle: bool) -> void:
 		_frame_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 
 
-func _storage_view() -> Dictionary:
-	var inspected := session.inspect_saves()
+func _storage_view(check_backup: bool = false) -> Dictionary:
+	var inspected := session.inspect_saves(check_backup)
 	if not inspected.ok:
 		return {
 			"has_active_session": session.get_view().run_id != null and session.get_view().terminal_summary == null,
@@ -574,7 +602,7 @@ func _regate() -> void:
 					"ui.web_account",
 					"ui.web_register",
 					"ui.web_guest",
-					"ui.web_guest_logout", "ui.records", "ui.records_back", "ui.web_history", "ui.web_stats", "ui.quit",
+					"ui.web_guest_logout", "ui.records", "ui.records_back", "ui.web_stats", "ui.quit",
 					"ui.web_feedback", "ui.web_feedback_admin",
 					"ui.compendium", "ui.compendium_back",
 					"ui.text_editor", "ui.text_editor_back"
@@ -1324,7 +1352,7 @@ func _navigate(type: String, payload: Dictionary) -> void:
 			_ui_screen = "menu"
 		"ui.tutorial":
 			_tutorial_replay_requested = true
-		"ui.web_saves", "ui.web_history", "ui.web_stats", "ui.web_feedback", "ui.web_feedback_admin":
+		"ui.web_saves", "ui.web_stats", "ui.web_feedback", "ui.web_feedback_admin":
 			var section := type.trim_prefix("ui.web_")
 			if web_account_state == "ready" and (section not in ["stats", "feedback_admin"] or _developer_tools_allowed()):
 				web_section_requested.emit(section)
@@ -1397,6 +1425,7 @@ func _navigate(type: String, payload: Dictionary) -> void:
 				str(payload.get("manifest_id", "")),
 				str(payload.get("seed", "0"))
 			)
+			var first_play := web_first_play_tutorial and session.qualifies_for_first_play_tutorial()
 			var started := (
 				session.restart_run(request, true) if replacing or session.get_view().run_id != null else session.start_run(request)
 			)
@@ -1406,10 +1435,11 @@ func _navigate(type: String, payload: Dictionary) -> void:
 				_ui_screen = ""
 				_restart_confirmation = false
 				_advance_paused = started.persistence == &"failed"
-				_tutorial_run_id = str(session.get_view().run_id)
+				var guide := first_play and session.mark_first_play_tutorial_started()
+				_tutorial_run_id = str(session.get_view().run_id) if guide else ""
 				_tutorial_intro_done = false
-				_tutorial_battle_done = false
-				_tutorial_pending = "intro"
+				_tutorial_battle_done = not guide
+				_tutorial_pending = "intro" if guide else ""
 				notice = (
 					"冒险开始。选择地图上的第一个节点。 "
 					+ _persistence_notice(
@@ -1452,13 +1482,18 @@ func _navigate(type: String, payload: Dictionary) -> void:
 				web_privacy_requested.emit()
 			return
 		"ui.back":
+			if _ui_screen == "settings":
+				audio.apply_settings(session.get_audio_settings())
 			_ui_screen = _back_screen
 		"ui.save":
 			if _handle_save(session.save_current()):
 				_advance_paused = false
-			if page != null:
-				page.view.save_status = _save_status
-			_regate()
+			if _ui_screen == "settings":
+				refresh()
+			else:
+				if page != null:
+					page.view.save_status = _save_status
+				_regate()
 			_show_ui_feedback(notice, last_error != null)
 			return
 		"ui.save_settings":

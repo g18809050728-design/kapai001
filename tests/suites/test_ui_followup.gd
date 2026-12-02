@@ -51,6 +51,7 @@ func _card_copy_coverage() -> void:
 	var upgraded_count := 0
 	var exam_count := 0
 	var surface_count := 0
+	var heading_seen := false
 	var session := _production_session()
 	var card_rules := BattleCardRules.new(session._catalog)
 	var evidence: Array = []
@@ -89,6 +90,8 @@ func _card_copy_coverage() -> void:
 			var explanation := UiContentText.describe_battle_card(surface)
 			_check(not explanation.is_empty(), "card detail explanation is present: " + str(definition.get("id", "unknown")))
 			_check(not explanation.contains("详细说明待补"), "card detail has no generic placeholder: " + str(definition.get("id", "unknown")))
+			if explanation.contains("打出后按顺序结算："):
+				heading_seen = true
 			var raw_token := ""
 			for token in tokens:
 				if token.length() > 2 and explanation.contains(token):
@@ -97,6 +100,7 @@ func _card_copy_coverage() -> void:
 			_check(raw_token.is_empty(), "effect/condition identifiers stay out of player copy: " + str(definition.get("id", "unknown")) + " " + raw_token)
 			evidence.append({"definition_id": str(definition.id), "upgrade_level": surface.get("upgrade_level", 0), "target": surface.get("target", ""), "effects": surface.get("effects", []), "explanation": explanation})
 			surface_count += 1
+	_check(not heading_seen, "every runtime-resolved battle surface omits the removed ordered-resolution heading")
 	var output := "res://artifacts/verification/card-dwell-20261106"
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(output))
 	var evidence_file := FileAccess.open(output.path_join("card-copy-coverage.json"), FileAccess.WRITE)
@@ -124,7 +128,10 @@ func _card_copy_coverage() -> void:
 	var first_work: Dictionary = definitions.filter(func(card): return str(card.get("id", "")) == "R3-C-06")[0]
 	var first_work_text := UiContentText.describe_battle_card(first_work)
 	_check(first_work_text.contains("本次工作牌的首段完成量增加2点") and not first_work_text.contains("下一张工作牌"), "first-work trigger boosts the resolving card")
-	_check(first_work_text.contains("消耗：这张牌"), "exhausting a card retains its keyword explanation")
+	_check(
+		UiContentText.describe_battle_card_glossary(first_work).contains("消耗：这张牌"),
+		"exhausting a card retains its separate keyword explanation"
+	)
 	var retrieved: Dictionary = definitions.filter(func(card): return str(card.get("id", "")) == "R3-P01-14")[0]
 	_check(UiContentText.describe_battle_card(retrieved).contains("手牌满时也算"), "passive retrieval condition reflects the implemented full-hand counter")
 	print("BATTLE_CARD_COPY_COVERAGE=", JSON.stringify({"definitions": definitions.size(), "upgraded": upgraded_count, "exam": exam_count, "surfaces": surface_count}))
@@ -369,14 +376,19 @@ func _battle_and_map(suffix: String) -> void:
 		_check(str(hover.get("detail", "")).ends_with(expected_detail) and not str(hover.get("detail", "")).contains("升级后："), "battle hover explains the actual active card face")
 		battle._pin_card_detail(hover)
 		await _frames()
-		_check(battle._hover_body.text == str(hover.detail) and battle._hover_body.max_lines_visible == -1, "side panel shows the complete active-face explanation")
+		_check(battle._hover_rich_body.get_parsed_text() == str(hover.detail) and battle._hover_rich_body.visible, "side panel shows the complete active-face explanation")
 		_check(battle._hover_panel.mouse_filter == Control.MOUSE_FILTER_STOP and battle._hover_scroll.mouse_filter == Control.MOUSE_FILTER_STOP, "fixed explanation supports reading and scrolling")
 		await _save("battle-card-hover-" + suffix)
 		var inspect_event := InputEventKey.new()
 		inspect_event.keycode = KEY_I
 		inspect_event.pressed = true
 		_check(not battle._pinned_card_detail.is_empty() and battle._panel_text.is_empty(), "I details remain beside the card without opening the global modal")
-		_check(battle._hover_body.text.contains("名词解释：") or battle._hover_body.text.contains("打出后按顺序结算"), "fixed details include the expanded explanation")
+		_check(
+			not battle._glossary_body.get_parsed_text().is_empty()
+			and battle._glossary_toggle.visible
+			and not battle._glossary_box.visible,
+			"fixed details expose a separate collapsed glossary dropdown"
+		)
 		await _save("battle-card-copy-" + suffix)
 		battle._input(inspect_event)
 		_check(battle._pinned_card_detail.is_empty() and not battle._hover_panel.visible, "I cancels the fixed battle card details")
@@ -410,8 +422,13 @@ func _battle_and_map(suffix: String) -> void:
 		battle._hover_target = {"uid": "battle:log", "title": "记录", "body": "查看本场记录"}
 		battle._update_hover_window()
 		_check(battle._hover_panel.visible and battle._hover_title.text != "记录", "fixed card details cannot be replaced by background summaries")
-		var text: String = battle._hover_body.text
-		_check(text.contains("打出后按顺序结算") and text.contains("名词解释："), "compact preview displays the same plain explanation")
+		var text: String = battle._hover_rich_body.get_parsed_text()
+		_check(
+			text.contains("1. ")
+			and not text.contains("打出后按顺序结算：")
+			and not battle._glossary_body.get_parsed_text().is_empty(),
+			"compact preview shows ordered effects without the removed heading and with a separate glossary"
+		)
 		await _save("battle-card-copy-" + suffix)
 		battle.close_card_preview()
 		_check(_helpers.fingerprint(session) == fingerprint, "compact card inspection preserves domain/RNG/revision")
@@ -479,9 +496,9 @@ func _card_face_inspection(battle: BattleScreen, session: GameSession, suffix: S
 		if not battle._hand_cards.is_empty():
 			battle._pin_card_detail(battle._card_hover_target(battle._hand_cards[0]))
 			await _frames()
-			_check(battle._hover_body.text.contains(str(sample.term)), "upgraded/exam explanation uses the resolved face")
+			_check(battle._hover_rich_body.get_parsed_text().contains(str(sample.term)), "upgraded/exam explanation uses the resolved face")
 			await _save("card-variant-hover-" + str(sample.id) + "-" + suffix)
-			text = battle._hover_body.text
+			text = battle._hover_rich_body.get_parsed_text()
 		else:
 			var button := battle._buttons["card:" + str(card_data.card_id)] as UiOfferCard
 			button.grab_focus()
@@ -490,7 +507,7 @@ func _card_face_inspection(battle: BattleScreen, session: GameSession, suffix: S
 			battle._pin_card_detail(battle._offer_card_hover_target(button))
 			battle._update_pointer(.016)
 			_check(not battle._pinned_card_detail.is_empty() and battle._hover_panel.visible and not is_instance_valid(battle._card_preview), "compact active-face details use a single side panel")
-			text = battle._hover_body.text
+			text = battle._hover_rich_body.get_parsed_text()
 		_check(text.contains(str(sample.term)) and text.contains("专注 0"), "upgraded/exam detail uses the active effects and effective cost")
 		if not str(sample.exam).is_empty():
 			_check(not text.contains("召入伙伴") and not text.contains("正常合作"), "exam detail excludes ordinary partner effects")
@@ -499,7 +516,15 @@ func _card_face_inspection(battle: BattleScreen, session: GameSession, suffix: S
 		if str(sample.exam).is_empty():
 			battle._hover_scroll.scroll_vertical = 10000
 			await _frames()
-			_check(battle._hover_scroll.scroll_vertical > 0, "fixed long upgraded details remain scrollable")
+			var effect_scrolled := battle._hover_scroll.scroll_vertical > 0
+			battle._toggle_glossary()
+			await _frames()
+			battle._glossary_scroll.scroll_vertical = 10000
+			await _frames()
+			_check(
+				effect_scrolled or battle._glossary_scroll.scroll_vertical > 0,
+				"fixed long upgraded details or their glossary remain scrollable"
+			)
 			await _save("card-variant-scrolled-" + str(sample.id) + "-" + suffix)
 		battle._close_panel()
 		battle._hover_pinned = false

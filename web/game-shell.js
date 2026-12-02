@@ -35,20 +35,18 @@ fullscreen.id = 'game-fullscreen';
 const controls = document.createElement('div');
 controls.id = 'game-controls';
 controls.append(fullscreen);
-workspace.append(controls);
+frame.append(controls);
 
 const rotate = document.createElement('section');
 rotate.id = 'game-rotate';
 rotate.hidden = true;
+rotate.setAttribute('aria-labelledby', 'game-rotate-title');
 const rotateTitle = document.createElement('h1');
+rotateTitle.id = 'game-rotate-title';
 rotateTitle.textContent = '横屏游玩';
 const rotateMessage = document.createElement('p');
-const rotateFullscreen = document.createElement('button');
-rotateFullscreen.type = 'button';
-rotateFullscreen.textContent = '全屏';
-const gestureHint = document.createElement('p');
-gestureHint.textContent = '双指轻点两次进入全屏';
-rotate.append(rotateTitle, rotateMessage, rotateFullscreen, gestureHint);
+rotateMessage.textContent = '请将手机横放。转回横屏即可继续当前进度。';
+rotate.append(rotateTitle, rotateMessage);
 frame.append(rotate);
 
 const notice = document.createElement('div');
@@ -59,6 +57,9 @@ workspace.append(notice);
 
 const coarse = matchMedia('(pointer: coarse) and (hover: none)');
 const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
+// Touch devices pay for every extra backing pixel in WebGL. Keep the mobile
+// canvas at a 1.5x cap so 844x390 stays near 1.25M pixels instead of 2M+;
+// desktop keeps the sharper 2x cap.
 const renderScale = Math.min(coarse.matches ? 1.5 : 2, Math.max(1, devicePixelRatio));
 window.kapaiRenderScale = renderScale;
 window.kapaiMobile = coarse.matches;
@@ -71,54 +72,61 @@ const supportsFullscreen = () => Boolean(
   (document.webkitFullscreenEnabled && root.webkitRequestFullscreen)
 );
 
+let hasLandscapeSize = false;
+
 function resize() {
   const portrait = coarse.matches && innerHeight > innerWidth;
+  const wasPortrait = !rotate.hidden;
   rotate.hidden = !portrait;
   workspace.classList.toggle('game-portrait', portrait);
-  rotateMessage.textContent = '请横放设备。切换方向会保留当前进度。';
-  canvas.inert = portrait;
-  canvas.classList.toggle('game-covered', portrait);
-  if (portrait) return;
+  canvas.inert = portrait || Boolean(document.getElementById('game-exit'));
+  if (portrait && frame.contains(document.activeElement)) document.activeElement.blur();
+  // Keep the last landscape backing size while the browser rotates.
+  if (portrait && hasLandscapeSize) return;
 
-  // Godot divides this backing resolution by the same scale for layout and input.
-  const width = Math.max(1, Math.round(frame.clientWidth * renderScale));
-  const height = Math.max(1, Math.round(frame.clientHeight * renderScale));
+  // Godot divides the backing resolution by the same scale for layout and input.
+  const width = Math.max(1, Math.round((portrait ? frame.clientHeight : frame.clientWidth) * renderScale));
+  const height = Math.max(1, Math.round((portrait ? frame.clientWidth : frame.clientHeight) * renderScale));
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
+  hasLandscapeSize = true;
+  if (wasPortrait && !portrait && !canvas.inert) canvas.focus({ preventScroll: true });
+}
+
+let showFullscreenEntry = true;
+window.kapaiShowFullscreenEntry = visible => {
+  showFullscreenEntry = visible;
+  updateFullscreenControls();
+};
+
+function updateFullscreenControls() {
+  const active = Boolean(fullscreenElement());
+  fullscreen.textContent = '全屏';
+  fullscreen.setAttribute('aria-label', '进入全屏');
+  const installed = standalone.matches || navigator.standalone === true;
+  controls.hidden = !coarse.matches || !showFullscreenEntry || active || installed;
 }
 
 function fullscreenChanged() {
-  const active = Boolean(fullscreenElement());
-  fullscreen.textContent = active ? '退出' : '全屏';
-  fullscreen.setAttribute('aria-label', active ? '退出全屏' : '进入全屏');
-  fullscreen.setAttribute('aria-pressed', String(active));
-  const installed = standalone.matches || navigator.standalone === true;
-  controls.hidden = !coarse.matches || (installed && !active);
-  rotateFullscreen.hidden = installed;
-  gestureHint.hidden = installed;
+  updateFullscreenControls();
   notice.hidden = true;
   resize();
 }
 
-async function toggleFullscreen() {
-  if (!coarse.matches) return;
+async function enterFullscreen() {
+  if (!coarse.matches || fullscreenElement()) return;
   notice.hidden = true;
   try {
-    if (fullscreenElement()) {
-      if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
-      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-      canvas.focus({ preventScroll: true });
-      return;
-    }
     if (!supportsFullscreen()) throw new Error('Fullscreen is unavailable');
-    await (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
-    if (coarse.matches && screen.orientation && screen.orientation.lock) {
-      try { await screen.orientation.lock('landscape'); } catch { /* The rotate prompt remains visible. */ }
+    if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' });
+    else await root.webkitRequestFullscreen();
+    if (screen.orientation?.lock) {
+      try { await screen.orientation.lock('landscape'); } catch { /* Rotation can be controlled by the device. */ }
     }
     if (rotate.hidden) canvas.focus({ preventScroll: true });
   } catch {
     notice.textContent = ios
-      ? '从 Safari 的共享菜单选择“添加到主屏幕”，再从图标打开，可使用独立横屏窗口。'
+      ? '从 Safari 的共享菜单选择“添加到主屏幕”，再从图标打开，可使用独立游戏窗口。'
       : '此浏览器未能进入全屏，仍可在当前窗口游玩。';
     notice.hidden = false;
   }
@@ -126,12 +134,8 @@ async function toggleFullscreen() {
 
 function installFullscreenGesture() {
   const capture = { capture: true, passive: false };
-  const secondFingerWindow = 85;
-  const tapWindow = 300;
-  const doubleTapWindow = 450;
-  const movementLimit = 18;
-  let heldStart = null;
-  let forwardedTouch = null;
+  const movementLimit = 12;
+  let primary = null;
   let replaying = false;
   let chord = null;
   let firstTap = null;
@@ -141,45 +145,33 @@ function installFullscreenGesture() {
     if (event.cancelable) event.preventDefault();
   }
 
-  function flushSingle() {
-    if (!heldStart) return;
-    clearTimeout(heldStart.timer);
-    const { event } = heldStart;
-    heldStart = null;
-    forwardedTouch = event.changedTouches[0];
-    replaying = true;
-    event.target.dispatchEvent(new TouchEvent('touchstart', {
-      bubbles: true, cancelable: true, touches: [...event.touches],
-      targetTouches: [...event.targetTouches], changedTouches: [...event.changedTouches],
-    }));
-    replaying = false;
-  }
-
-  frame.addEventListener('touchstart', event => {
-    if (!coarse.matches || replaying || fullscreenElement() ||
-        event.target.closest('button, input, textarea')) return;
+  canvas.addEventListener('touchstart', event => {
+    if (!coarse.matches || replaying || fullscreenElement() || standalone.matches ||
+        navigator.standalone === true || !supportsFullscreen()) return;
     if (chord) {
       chord.valid = false;
       consume(event);
       return;
     }
-    if (event.touches.length === 2) {
-      if (heldStart) clearTimeout(heldStart.timer);
-      heldStart = null;
-      if (forwardedTouch) {
-        // Release the first finger outside the game before suppressing the chord.
-        const release = new Touch({identifier: forwardedTouch.identifier, target: forwardedTouch.target, clientX: -100, clientY: -100});
-        forwardedTouch = null;
-        replaying = true;
-        release.target.dispatchEvent(new TouchEvent('touchcancel', {bubbles: true, changedTouches: [release]}));
-        replaying = false;
-      }
+    if (event.touches.length === 1) {
+      // An ordinary swipe or tap uses the original event without any timer.
+      primary = { touch: event.changedTouches[0], time: event.timeStamp };
+    } else if (event.touches.length === 2 && primary && event.timeStamp - primary.time <= 85) {
+      const previous = primary.touch;
+      primary = null;
+      // Cancel the first finger's gameplay press only for an actual chord.
+      replaying = true;
+      try {
+        canvas.dispatchEvent(new TouchEvent('touchcancel', {
+          bubbles: true, changedTouches: [previous],
+        }));
+      } finally { replaying = false; }
       const fingers = new Map([...event.touches].map(touch => [touch.identifier, touch]));
       chord = { fingers, started: event.timeStamp, valid: true };
       consume(event);
-    } else if (event.touches.length === 1) {
-      heldStart = { event, timer: setTimeout(flushSingle, secondFingerWindow) };
-      consume(event);
+    } else {
+      primary = null;
+      firstTap = null;
     }
   }, capture);
 
@@ -193,14 +185,14 @@ function installFullscreenGesture() {
       }
       if (event.type === 'touchcancel') chord.valid = false;
       if (event.touches.length) return;
-      if (chord.valid && event.timeStamp - chord.started <= tapWindow) {
+      if (chord.valid && event.timeStamp - chord.started <= 300) {
         const fingers = [...chord.fingers.values()];
         const x = (fingers[0].clientX + fingers[1].clientX) / 2;
         const y = (fingers[0].clientY + fingers[1].clientY) / 2;
-        if (firstTap && event.timeStamp - firstTap.time <= doubleTapWindow &&
+        if (firstTap && event.timeStamp - firstTap.time <= 450 &&
             Math.hypot(firstTap.x - x, firstTap.y - y) < 64) {
           firstTap = null;
-          toggleFullscreen();
+          enterFullscreen();
         } else {
           firstTap = { x, y, time: event.timeStamp };
         }
@@ -210,15 +202,22 @@ function installFullscreenGesture() {
       chord = null;
       return;
     }
-    if (heldStart) flushSingle();
-    if (forwardedTouch && !event.touches.length) {
-      forwardedTouch = null;
+    if (primary && event.type === 'touchmove') {
+      const { touch } = primary;
+      const moved = [...event.changedTouches].find(point => point.identifier === touch.identifier);
+      if (moved && Math.hypot(moved.clientX - touch.clientX, moved.clientY - touch.clientY) > movementLimit) {
+        primary = null;
+        firstTap = null;
+      }
+    }
+    if (!event.touches.length) {
+      primary = null;
       firstTap = null;
     }
   }
 
   for (const type of ['touchmove', 'touchend', 'touchcancel']) {
-    frame.addEventListener(type, moveOrEnd, capture);
+    canvas.addEventListener(type, moveOrEnd, capture);
   }
 }
 
@@ -257,8 +256,7 @@ function installKeyboardBar() {
   window.visualViewport?.addEventListener('scroll', positionKeyboardBar);
 }
 
-fullscreen.addEventListener('click', toggleFullscreen);
-rotateFullscreen.addEventListener('click', toggleFullscreen);
+fullscreen.addEventListener('click', enterFullscreen);
 document.addEventListener('fullscreenchange', fullscreenChanged);
 document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 standalone.addEventListener('change', fullscreenChanged);

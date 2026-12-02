@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from kapai.accounts import require, session_user
 from kapai.db import execute, one
 from kapai.runtime import engine
+from kapai.save_guard import replacement_allowed
 
 router = APIRouter()
 Slot = Literal["current_run", "profile"]
@@ -25,6 +26,10 @@ class Upload(BaseModel):
     expected_cloud_revision: int = Field(ge=0, le=2**53-1)
     request_id: UUID
     snapshot: str = Field(max_length=LIMIT)
+    # Set by a device that has just recorded an explicit replacement
+    # (restart/new run). It lets the cloud accept a different run_id only when
+    # the old active run is the one being replaced.
+    replaces_run_id: str | None = Field(default=None, max_length=80)
 
 
 def strict_object(pairs):
@@ -132,6 +137,16 @@ def put_save(slot: Slot, data: Upload, request: Request):
             return {"cloud_revision": receipt["cloud_revision"], "checksum": snapshot["checksum"]}
         if current != data.expected_cloud_revision:
             return JSONResponse({"detail": "save_conflict", "current": version_data(latest(db, user, slot))}, status_code=409)
+        if slot == "current_run" and current > 0:
+            stored = latest(db, user, slot)
+            # A second device must not silently overwrite an unfinished run
+            # with a different run. Only the device that recorded an explicit
+            # replacement for this stored run may do so.
+            if not replacement_allowed(stored, str(snapshot.get("run_id", "")), data.replaces_run_id):
+                return JSONResponse(
+                    {"detail": "active_run_conflict", "current": version_data(stored, True)},
+                    status_code=409,
+                )
         revision = current + 1
         execute(db, """
             INSERT INTO save_versions (user_id,slot_key,cloud_revision,request_id,run_id,run_revision,

@@ -129,18 +129,22 @@ func _event_dictionary(raw: Variant, ordinal: int) -> Dictionary:
 func _describe(event: Dictionary) -> String:
 	var kind := str(event.get("type", "unknown"))
 	var data: Dictionary = event.get("data", {}) if event.get("data", {}) is Dictionary else {}
+	if kind == "battle_finished":
+		return BattleEventText.battle_result_text(data)
 	var source := str(event.get("source_label", event.get("source_id", "")))
 	var targets: Array = event.get("target_labels", event.get("target_ids", []))
 	var target_text := "、".join(
 		PackedStringArray(targets.map(func(value): return UiStyle.label(str(value))))
 	)
-	var text := UiStyle.label(kind)
+	var text := BattleEventText.display_name(kind)
 	if not source.is_empty():
 		text += " · " + UiStyle.label(source)
 	if not target_text.is_empty():
 		text += " → " + target_text
 	if not data.is_empty():
-		var amount: Variant = data.get("amount", data.get("delta", data.get("result", "")))
-		if not str(amount).is_empty():
+		# Settled resource/status events carry their own Chinese line in the
+		# event data; only append generic numeric deltas here.
+		var amount: Variant = data.get("amount", data.get("delta", null))
+		if amount != null and not str(amount).is_empty():
 			text += "（%s）" % str(amount)
 	return text

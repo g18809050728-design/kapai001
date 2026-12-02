@@ -18,7 +18,10 @@ const EFFECT_SPEED := 4.0
 const END_TURN_INTERVAL_MS := 600
 
 var _animator: BattleEventAnimator
+## Transient selection/error text. It must not erase the last settlement
+## notice; _event_notice_text keeps that line for the next render.
 var _feedback_text: String = ""
+var _event_notice_text: String = ""
 var _feedback_label: Label
 var _task_event_notices := PackedStringArray()
 var _panel_text: String = ""
@@ -52,8 +55,21 @@ var _hover_panel: Control
 var _hover_title: Label
 var _hover_meta: Label
 var _hover_body: Label
+var _hover_rich_body: RichTextLabel
 var _hover_scroll: ScrollContainer
 var _hover_hint: Label
+var _glossary_toggle: Button
+var _glossary_box: PanelContainer
+var _glossary_scroll: ScrollContainer
+var _glossary_body: RichTextLabel
+var _glossary_open := false
+var _glossary_uid := ""
+var _glossary_plain := ""
+var _hover_render_key := ""
+var _glossary_render_key := ""
+var _hover_highlight_terms: Array[String] = []
+var _hover_highlight_segments: Array[Dictionary] = []
+var _glossary_highlight_segments: Array[Dictionary] = []
 var _hint_label: Label
 var _hovered_card: BattleCard
 var _hover_target: Dictionary = {}
@@ -74,6 +90,14 @@ var _card_hover_elapsed := 0.0
 var _pinned_card_detail: Dictionary = {}
 var _compact_layout := false
 var _short_web := false
+var _touch_hand: ScrollContainer
+var _touch_tasks: ScrollContainer
+var _touch_hand_x := 0
+var _touch_tasks_x := 0
+var _touch_detail_close: Button
+var _touch_detail_cover: ColorRect
+var _touch_detail_focus: Control
+var _touch_card_started_ms := 0
 var _battle_layout_size := Vector2.ZERO
 var _battle_resize_pending := false
 var _hand_top := 548.0
@@ -140,9 +164,13 @@ func _process(delta: float) -> void:
 		return
 	_refresh_end_turn()
 	_update_pointer(delta)
-	if _touch_pointer and is_instance_valid(_pointer_card) and not _dragging:
+	if not is_instance_valid(_pointer_card) or _dragging:
+		return
+	if UiStyle.web_touch:
+		_check_touch_card_hold()
+	elif _touch_pointer and not is_locked():
 		_held_for += delta
-		if _held_for >= 0.5 and not is_locked():
+		if _held_for >= 0.5:
 			var detail := _card_hover_target(_pointer_card)
 			_pointer_card = null
 			_open_detail(detail)
@@ -169,12 +197,15 @@ func render(data: Dictionary) -> void:
 		_remember_effect_origins()
 		_presentation.capture_hand(self)
 		_hover_pinned = false
+		_glossary_open = false
+		_glossary_uid = ""
 		_selected_card_id = ""
 		_selected_unit_id = ""
 		_target_ids.clear()
 		_replace_unit_id = ""
 		_active_preview = null
 		_preview_draft = {}
+		_feedback_text = ""
 		if _inspect_open:
 			_panel_text = ""
 			_detail_terms.clear()
@@ -297,7 +328,7 @@ func display_snapshot() -> Dictionary:
 		"zone_counts": _dict(view.get("zone_counts")),
 		"zones_public": _dict(view.get("zones_public")),
 		"event_log": _array(view.get("event_log")).duplicate(true),
-		"feedback": _feedback_text,
+		"feedback": _visible_feedback(),
 		"panel": _panel_text,
 		"seen_events": _animator.seen_snapshot(),
 		"active_visual_effects": _active_visual_effect_count(),
@@ -327,7 +358,13 @@ func _render_battle() -> void:
 	_short_web = UiStyle.short_web(size)
 	set_meta("compact_cards", false)
 	_battle_layout_size = size
-	BattleLayout.new().build(self)
+	_hover_render_key = ""
+	_glossary_render_key = ""
+	_glossary_plain = ""
+	if UiStyle.web_touch:
+		preload("res://src/ui/battle_touch_layout.gd").new().build(self)
+	else:
+		BattleLayout.new().build(self)
 	_release_pilot_actor_cache()
 
 
@@ -349,6 +386,13 @@ func _release_pilot_actor_cache() -> void:
 
 
 func _reset_stage() -> void:
+	if is_instance_valid(_touch_hand):
+		_touch_hand_x = _touch_hand.scroll_horizontal
+	if is_instance_valid(_touch_tasks):
+		_touch_tasks_x = _touch_tasks.scroll_horizontal
+	_touch_hand = null
+	_touch_tasks = null
+	_touch_detail_close = null
 	if is_instance_valid(_choice_scroll):
 		_choice_scroll_x = _choice_scroll.scroll_horizontal
 		var focused := get_viewport().gui_get_focus_owner()
@@ -383,7 +427,7 @@ func _reset_stage() -> void:
 	_stage = Control.new()
 	var aspect := size.x / maxf(size.y, 1.0)
 	var height := clampf(1280.0 / maxf(aspect, 0.1), 560.0 if _short_web else 690.0, 800.0)
-	_stage.size = Vector2(maxf(1280.0, aspect * height), height)
+	_stage.size = size if UiStyle.web_touch else Vector2(maxf(1280.0, aspect * height), height)
 	_stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_stage)
 	if not resized.is_connected(_fit_stage):
@@ -396,7 +440,7 @@ func _fit_stage() -> void:
 	if size != _battle_layout_size and not _battle_resize_pending:
 		_battle_resize_pending = true
 		_rebuild_for_size.call_deferred()
-	var factor := minf(size.x / _stage.size.x, size.y / _stage.size.y)
+	var factor := minf(size.x / maxf(1, _stage.size.x), size.y / maxf(1, _stage.size.y))
 	_stage.scale = Vector2.ONE*factor
 	_stage.position = (size-_stage.size*factor)*.5
 
@@ -436,11 +480,30 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and not _card_preview.get_global_rect().has_point(get_global_mouse_position()):
 			get_viewport().set_input_as_handled()
 		return
+	if UiStyle.web_touch and not _pinned_card_detail.is_empty():
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed and not _hover_panel.get_global_rect().has_point(event.position):
+				close_card_preview()
+				get_viewport().set_input_as_handled()
+		if event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE, KEY_I]:
+			close_card_preview()
+			get_viewport().set_input_as_handled()
+		return
+	if UiStyle.web_touch:
+		if event is InputEventScreenTouch:
+			if event.pressed:
+				_begin_touch_card_hold(event.position)
+			else:
+				_finish_touch_card_hold(event.position)
+			return
+		if event is InputEventScreenDrag and event.position.distance_to(_pointer_start) >= 10:
+			_pointer_card = null
 	if event is InputEventMouse:
 		_touch_pointer = event.device == InputEvent.DEVICE_ID_EMULATION
 		_pointer_position = event.position
 		_update_pointer(0.0)
-		if not _pinned_card_detail.is_empty() and _hover_panel.visible and _hover_panel.get_global_rect().has_point(event.position):
+		var detail_target := _pinned_card_detail if not _pinned_card_detail.is_empty() else _hover_target
+		if _hover_panel.visible and _is_card_detail(detail_target) and _over_card_detail_panel(event.position):
 			return
 	if event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed and not is_locked():
 		match event.keycode:
@@ -503,6 +566,9 @@ func _input(event: InputEvent) -> void:
 		if not is_locked() and _panel_text.is_empty():
 			_cancel_selection()
 			get_viewport().set_input_as_handled()
+		return
+	if UiStyle.web_touch and event is InputEventMouse:
+		_track_touch_card(event)
 		return
 	if is_locked() or not _panel_text.is_empty():
 		return
@@ -574,7 +640,55 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+func _begin_touch_card_hold(point: Vector2) -> void:
+	var target := _hover_card_at(point)
+	var card := _buttons.get(target.get("uid", "")) as BattleCard
+	if card == _pointer_card:
+		return
+	_pointer_card = card
+	_pointer_start = point
+	_touch_card_started_ms = Time.get_ticks_msec()
+
+
+func _check_touch_card_hold() -> bool:
+	if not is_instance_valid(_pointer_card) or Time.get_ticks_msec() - _touch_card_started_ms < 500:
+		return false
+	var target := _card_hover_target(_pointer_card)
+	_pointer_card = null
+	_pin_card_detail(target)
+	return true
+
+
+func _finish_touch_card_hold(point: Vector2) -> void:
+	if not is_instance_valid(_pointer_card):
+		return
+	var card := _pointer_card
+	var stationary := point.distance_to(_pointer_start) < 10
+	if stationary and _check_touch_card_hold():
+		return
+	_pointer_card = null
+	if stationary and card.disabled and not is_locked():
+		_show_disabled_card_feedback(card)
+
+
+func _track_touch_card(event: InputEventMouse) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_begin_touch_card_hold(event.position)
+		else:
+			_finish_touch_card_hold(event.position)
+	if event is InputEventMouseMotion and event.position.distance_to(_pointer_start) >= 10:
+		_pointer_card = null
+
+
 func _card_at(point: Vector2) -> BattleCard:
+	if UiStyle.web_touch:
+		if not is_instance_valid(_touch_hand) or not _touch_hand.get_global_rect().has_point(point):
+			return null
+		for card in _hand_cards:
+			if not card.get_meta("draw_pending", false) and not card.get_meta("card_in_flight", false) and card.contains_global(point):
+				return card
+		return null
 	# Within the fan, stable home slots win over a raised card's expanded face.
 	# Otherwise the current card traps the pointer while crossing its neighbour.
 	for index in range(_hand_cards.size() - 1, -1, -1):
@@ -587,6 +701,40 @@ func _card_at(point: Vector2) -> BattleCard:
 	return null
 
 
+func _over_card_detail_panel(point: Vector2) -> bool:
+	if not is_instance_valid(_hover_panel):
+		return false
+	var panel_rect := _hover_panel.get_global_rect()
+	if panel_rect.has_point(point):
+		return true
+	var target := _pinned_card_detail if not _pinned_card_detail.is_empty() else _hover_target
+	var raw_rect: Variant = target.get("rect", Rect2())
+	if not raw_rect is Rect2:
+		return false
+	var card_rect: Rect2 = raw_rect
+	var top := maxf(card_rect.position.y, panel_rect.position.y)
+	var bottom := minf(card_rect.end.y, panel_rect.end.y)
+	if bottom <= top:
+		return false
+	# Let the pointer cross the narrow gap into the side panel without the
+	# hover target disappearing before it can reach the dropdown.
+	if card_rect.end.x <= panel_rect.position.x:
+		return (
+			point.x >= card_rect.end.x
+			and point.x <= panel_rect.position.x
+			and point.y >= top
+			and point.y <= bottom
+		)
+	if panel_rect.end.x <= card_rect.position.x:
+		return (
+			point.x >= panel_rect.end.x
+			and point.x <= card_rect.position.x
+			and point.y >= top
+			and point.y <= bottom
+		)
+	return false
+
+
 func _update_pointer(delta: float) -> void:
 	if is_instance_valid(_toolbar) and _toolbar.is_menu_open():
 		_hover_target = {}
@@ -595,12 +743,20 @@ func _update_pointer(delta: float) -> void:
 		return
 	if not is_instance_valid(_stage):
 		return
+	var pinned_target := _pinned_card_detail if not _pinned_card_detail.is_empty() else _hover_target
 	var reading_pinned := not _pinned_card_detail.is_empty() and _hover_panel.visible and _hover_panel.get_global_rect().has_point(_pointer_position)
+	var reading_card_panel := (
+		_hover_panel.visible
+		and _is_card_detail(pinned_target)
+		and _over_card_detail_panel(_pointer_position)
+	)
+	var reading_detail := reading_pinned or reading_card_panel
 	if not is_locked() and _panel_text.is_empty() and not is_instance_valid(_card_preview):
-		_hovered_card = null if _touch_pointer or _dragging or reading_pinned else _card_at(_pointer_position)
+		_hovered_card = null if _touch_pointer or _dragging or reading_detail else _card_at(_pointer_position)
 		if not _hover_pinned:
-			_hover_target = {} if _touch_pointer or _dragging or reading_pinned else _hover_target_at(_pointer_position)
-			if _hover_target.is_empty():
+			if not reading_detail:
+				_hover_target = {} if _touch_pointer or _dragging else _hover_target_at(_pointer_position)
+			if _hover_target.is_empty() and not reading_detail:
 				var focus := get_viewport().gui_get_focus_owner()
 				if focus is BattlePileButton and not focus.disabled:
 					_hover_target = focus.hover_content()
@@ -610,14 +766,14 @@ func _update_pointer(delta: float) -> void:
 					_hover_target = _target_for_uid(str(focus.get_meta("uid")))
 	else:
 		_hovered_card = null
-		_hover_target = {} if reading_pinned or _dragging else _hover_card_at(_pointer_position)
+		_hover_target = {} if reading_detail or _dragging else _hover_card_at(_pointer_position)
 	var hover_uid := str(_hover_target.get("uid", ""))
 	if hover_uid != _last_hover_uid:
 		_last_hover_uid = hover_uid
 		if not hover_uid.is_empty() and audio != null:
 			audio.play_ui("ui_hover")
 	for card in _hand_cards:
-		if card.get_meta("card_in_flight", false) or card.get_meta("draw_pending", false):
+		if UiStyle.web_touch or card.get_meta("card_in_flight", false) or card.get_meta("draw_pending", false):
 			continue
 		var raised := card == _hovered_card or card.selected
 		var destination := card.home_position + (Vector2(0, -34 if _stage.size.y < 800.0 else -60) if raised else Vector2.ZERO)
@@ -627,8 +783,9 @@ func _update_pointer(delta: float) -> void:
 		)
 		card.scale = card.scale.lerp(Vector2.ONE * card.home_scale * (1.16 if raised else 1.0), minf(1, delta * 18))
 		card.z_index = 60 if raised else card.home_order
-		card.highlighted = raised
-		card.queue_redraw()
+		if card.highlighted != raised:
+			card.highlighted = raised
+			card.queue_redraw()
 	if is_instance_valid(_hovered_card) and not _hover_pinned:
 		_hover_target = _card_hover_target(_hovered_card)
 	var card_uid := str(_hover_target.get("uid", "")) if _is_card_detail(_hover_target) else ""
@@ -658,44 +815,172 @@ func _update_hover_window() -> void:
 	var target := _pinned_card_detail if pinned else _hover_target
 	var card_detail := _is_card_detail(target)
 	var show := not target.is_empty() and not _result_pending and not is_instance_valid(_card_preview)
+	if UiStyle.web_touch:
+		show = show and pinned
 	if card_detail:
 		show = show and (pinned or _card_hover_elapsed >= CARD_DETAIL_DELAY)
 	else:
 		show = show and not is_locked() and _panel_text.is_empty()
 	_hover_panel.visible = show
 	if not show:
+		_glossary_open = false
+		_glossary_uid = ""
 		return
 	_hover_title.text = str(target.get("title", ""))
+	if UiStyle.web_touch:
+		_hover_title.max_lines_visible = 1
+		_hover_title.autowrap_mode = TextServer.AUTOWRAP_OFF
+		_hover_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hover_meta.text = str(target.get("meta", ""))
 	var factor := UiStyle.text_scale
 	var width := minf((380.0 if card_detail else 360.0) * minf(factor, 1.2), _stage.size.x - 24)
-	var height := minf(440.0 * factor, _stage.size.y - 100) if card_detail else 168.0 * factor
+	var height := minf(500.0 * factor, _stage.size.y - (32 if UiStyle.web_touch else 100)) if card_detail else 168.0 * factor
 	if _compact_layout and not card_detail and is_instance_valid(header):
 		# Large text still needs a summary above the protected hand/action zones.
 		# Full content remains in I details, with the existing scrolling behavior.
 		height = minf(height,maxf(150,header.size.y-24))
 	_hover_panel.size = Vector2(width, height)
 	_hover_panel.z_index = 350 if card_detail else 120
-	_hover_panel.mouse_filter = Control.MOUSE_FILTER_STOP if pinned else Control.MOUSE_FILTER_IGNORE
-	_hover_scroll.mouse_filter = Control.MOUSE_FILTER_STOP if pinned else Control.MOUSE_FILTER_IGNORE
-	_hover_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if pinned else ScrollContainer.SCROLL_MODE_DISABLED
-	_hover_body.max_lines_visible = -1 if card_detail else 4
-	if card_detail:
+	# Card details now own a clickable dropdown, so the unfixed window also
+	# keeps pointer input while it is open. Summaries still pass events through.
+	_hover_panel.mouse_filter = Control.MOUSE_FILTER_STOP if card_detail else Control.MOUSE_FILTER_IGNORE
+	_hover_scroll.mouse_filter = Control.MOUSE_FILTER_STOP if card_detail else Control.MOUSE_FILTER_IGNORE
+	_hover_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if card_detail else ScrollContainer.SCROLL_MODE_DISABLED
+	if card_detail and UiStyle.web_touch:
+		_hover_panel.position = (_stage.size - _hover_panel.size) * .5
+		_touch_detail_close.position = Vector2(width - 62, 8)
+		_touch_detail_close.show()
+	elif card_detail:
 		_place_card_detail(target)
 	else:
 		_place_hover_panel()
 	width = _hover_panel.size.x
-	_hover_title.size.x = width - 32 * factor
+	_hover_title.size.x = width - 32 * factor - (58 if UiStyle.web_touch else 0)
 	_hover_meta.size.x = width - 32 * factor
-	_hover_scroll.size = Vector2(width - 32 * factor, height - 92 * factor)
-	_hover_body.custom_minimum_size.x = _hover_scroll.size.x - 16
 	var text := str(target.get("detail" if card_detail else "body", ""))
-	if _hover_body.text != text:
-		_hover_scroll.scroll_vertical = 0
-		_hover_body.text = text
-	_hover_hint.position = Vector2(16 * factor, height - 22 * factor)
-	_hover_hint.size.x = width - 32 * factor
-	_hover_hint.text = ("已固定 · 滚轮阅读 · I 取消固定" if pinned else "移开收起 · I 固定介绍") if card_detail else "I 查看详情"
+	if card_detail:
+		_hover_body.visible = false
+		_hover_rich_body.visible = true
+		var glossary_text := str(target.get("glossary", ""))
+		var render_key := "%s|%d|%d" % [str(target.get("uid", "")), text.hash(), glossary_text.hash()]
+		if render_key != _hover_render_key:
+			_hover_render_key = render_key
+			_hover_highlight_terms = UiContentText.glossary_terms(glossary_text)
+			_hover_highlight_segments = UiContentText.highlight_segments(text, _hover_highlight_terms)
+			_render_rich_segments(_hover_rich_body, _hover_highlight_segments)
+			_hover_scroll.scroll_vertical = 0
+		var glossary_uid := str(target.get("uid", ""))
+		if glossary_uid != _glossary_uid:
+			_glossary_uid = glossary_uid
+			_glossary_open = false
+		_glossary_plain = glossary_text
+		var glossary_key := "%s|%d" % [glossary_uid, glossary_text.hash()]
+		if glossary_key != _glossary_render_key:
+			_glossary_render_key = glossary_key
+			_glossary_highlight_segments = UiContentText.glossary_segments(glossary_text, _hover_highlight_terms)
+			_render_rich_segments(_glossary_body, _glossary_highlight_segments)
+		if _glossary_scroll.scroll_vertical != 0 and not _glossary_open:
+			_glossary_scroll.scroll_vertical = 0
+	else:
+		_hover_body.visible = true
+		_hover_rich_body.visible = false
+		_hover_body.max_lines_visible = 4
+		if _hover_body.text != text:
+			_hover_scroll.scroll_vertical = 0
+			_hover_body.text = text
+		_glossary_uid = ""
+		_glossary_open = false
+		_glossary_plain = ""
+		_hover_render_key = ""
+		_glossary_render_key = ""
+		_glossary_body.clear()
+		_hover_highlight_terms.clear()
+		_hover_highlight_segments.clear()
+		_glossary_highlight_segments.clear()
+	_layout_hover_sections(width, height, factor, card_detail)
+	var has_glossary := card_detail and not _glossary_plain.strip_edges().is_empty()
+	var glossary_action := "收起" if _glossary_open else "展开"
+	if card_detail:
+		if pinned:
+			_hover_hint.text = (
+				"点名词解释%s · I 取消固定" % glossary_action
+				if has_glossary
+				else "已固定 · 滚轮阅读 · I 取消固定"
+			)
+		else:
+			_hover_hint.text = (
+				"点名词解释%s · I 固定介绍" % glossary_action
+				if has_glossary
+				else "移开收起 · I 固定介绍"
+			)
+	else:
+		_hover_hint.text = "I 查看详情"
+	if UiStyle.web_touch:
+		_hover_hint.hide()
+
+
+func _layout_hover_sections(width: float, height: float, factor: float, card_detail: bool) -> void:
+	var content_left := 16.0 * factor
+	var content_width := width - 32.0 * factor
+	var content_top := 62.0 * factor
+	var hint_top := height - (12.0 if UiStyle.web_touch else 22.0 * factor)
+	_hover_hint.position = Vector2(content_left, hint_top)
+	_hover_hint.size.x = content_width
+	var toggle_height := UiStyle.MOBILE_TARGET if UiStyle.web_touch else maxf(32.0, 32.0 * factor)
+	var toggle_top := hint_top - toggle_height - 4.0 * factor
+	var body_bottom := hint_top - 8.0 * factor
+	var has_glossary := card_detail and not _glossary_plain.strip_edges().is_empty()
+	if has_glossary:
+		_glossary_toggle.visible = true
+		_glossary_toggle.position = Vector2(content_left, toggle_top)
+		_glossary_toggle.size = Vector2(content_width, toggle_height)
+		_glossary_toggle.text = ("▾  名词解释" if _glossary_open else "▸  名词解释")
+		body_bottom = toggle_top - 8.0 * factor
+		if _glossary_open:
+			var available := maxf(0.0, toggle_top - 8.0 * factor - content_top)
+			var glossary_height := minf(150.0 * factor, maxf(64.0 * factor, available * 0.45))
+			glossary_height = minf(glossary_height, maxf(0.0, available - 72.0 * factor))
+			_glossary_box.visible = glossary_height > 0
+			if _glossary_box.visible:
+				_glossary_box.position = Vector2(content_left, toggle_top - glossary_height - 6.0 * factor)
+				_glossary_box.size = Vector2(content_width, glossary_height)
+				body_bottom = _glossary_box.position.y - 8.0 * factor
+		else:
+			_glossary_box.visible = false
+	else:
+		_glossary_toggle.visible = false
+		_glossary_box.visible = false
+	_hover_scroll.position = Vector2(content_left, content_top)
+	_hover_scroll.size = Vector2(content_width, maxf(40.0 * factor, body_bottom - content_top))
+	_hover_body.custom_minimum_size.x = _hover_scroll.size.x - 16
+	_hover_rich_body.custom_minimum_size.x = _hover_scroll.size.x - 16
+
+
+func _render_rich_segments(label: RichTextLabel, segments: Array) -> void:
+	label.clear()
+	for segment in segments:
+		var value := str(segment.get("text", ""))
+		if value.is_empty():
+			continue
+		if bool(segment.get("highlighted", false)):
+			label.push_color(UiStyle.TERM_HIGHLIGHT)
+			label.push_underline()
+			label.add_text(value)
+			label.pop()
+			label.pop()
+		else:
+			label.add_text(value)
+	label.reset_size()
+	label.update_minimum_size()
+
+
+func _toggle_glossary() -> void:
+	if _glossary_plain.strip_edges().is_empty():
+		return
+	_glossary_open = not _glossary_open
+	if _glossary_open:
+		_glossary_scroll.scroll_vertical = 0
+	_update_hover_window()
 
 
 func _is_card_detail(target: Dictionary) -> bool:
@@ -844,6 +1129,7 @@ func _offer_card_hover_target(card: UiOfferCard) -> Dictionary:
 		"meta": "%s · 专注 %s" % [UiStyle.label(str(detail.get("type", ""))), detail.get("cost", 0)],
 		"body": UiContentText.card_summary(detail),
 		"detail": UiStyle.label(card.definition_id) + "\n" + UiContentText.describe_battle_card(detail),
+		"glossary": UiContentText.describe_battle_card_glossary(detail),
 		"terms": [], "rect": _visible_card_rect(card),
 	}
 
@@ -874,7 +1160,7 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 		"%s · %s · 专注 %s"
 		% [UiStyle.label(definition_id), UiStyle.label(card_type), data.get("effective_cost", "—")]
 	)
-	var effect_text := UiContentText.card_summary(face)
+	var effect_text := CardDisplayModel.face_summary(face, definition_id)
 	if effect_text.is_empty():
 		effect_text = str(data.get("description", ""))
 	if not effect_text.is_empty():
@@ -885,6 +1171,16 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 	detail_data["cost"] = data.get("effective_cost", detail_data.get("cost", 0))
 	detail_data["vitality_cost"] = data.get("effective_vitality_cost", detail_data.get("vitality_cost", 0))
 	var body := UiContentText.describe_battle_card(detail_data)
+	var description := str(detail_data.get("description", "")).strip_edges()
+	if not description.is_empty() and not body.contains(description):
+		body += "\n" + description
+	var effect_free := (
+		UiContentText.card_summary(face).is_empty()
+		and _dict(face.get("ability", {})).is_empty()
+		and _dict(face.get("chapter", {})).is_empty()
+	)
+	if effect_free and bool(face.get("unplayable", false)) and not body.contains("没有可执行效果"):
+		body += "\n这张牌没有可执行效果，只能占用手牌。"
 	var terms := _card_terms(face, card_type)
 	var meta := "%s · 专注 %s" % [UiStyle.label(card_type), data.get("effective_cost", "—")]
 	if int(data.get("effective_vitality_cost", 0)) > 0:
@@ -897,6 +1193,7 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 		"body": effect_text if reason.is_empty() else "无法打出：" + reason,
 		"summary": summary,
 		"detail": UiStyle.label(definition_id) + "\n" + body,
+		"glossary": UiContentText.describe_battle_card_glossary(detail_data),
 		"terms": terms,
 		"rect": _visible_card_rect(card),
 	}
@@ -912,8 +1209,15 @@ func close_card_preview() -> void:
 	_pinned_card_detail = {}
 	_card_hover_uid = ""
 	_card_hover_elapsed = 0.0
+	_glossary_open = false
+	_glossary_uid = ""
 	if is_instance_valid(_hover_panel):
 		_hover_panel.visible = false
+	if is_instance_valid(_touch_detail_cover):
+		_touch_detail_cover.hide()
+	if is_instance_valid(_touch_detail_focus) and _touch_detail_focus.is_inside_tree() and _touch_detail_focus.is_visible_in_tree():
+		_touch_detail_focus.grab_focus()
+	_touch_detail_focus = null
 
 
 func _pin_card_detail(target: Dictionary) -> void:
@@ -921,7 +1225,16 @@ func _pin_card_detail(target: Dictionary) -> void:
 		return
 	_pinned_card_detail = target.duplicate(true)
 	_hover_pinned = false
+	if UiStyle.web_touch and is_instance_valid(_hover_panel):
+		# Keep the visible close button above both the toolbar and the pile it covers.
+		_touch_detail_focus = get_viewport().gui_get_focus_owner()
+		move_child(_stage, get_child_count() - 1)
+		_stage.move_child(_touch_detail_cover, _stage.get_child_count() - 1)
+		_stage.move_child(_hover_panel, _stage.get_child_count() - 1)
+		_touch_detail_cover.show()
 	_update_hover_window()
+	if UiStyle.web_touch:
+		_touch_detail_close.grab_focus()
 
 
 func _card_preview_text(detail: Dictionary) -> String:
@@ -1317,6 +1630,8 @@ func _target_at(point: Vector2) -> String:
 func _finish_drag(point: Vector2) -> void:
 	var local := _stage.get_global_transform_with_canvas().affine_inverse() * point
 	var target := _target_at(point)
+	if is_instance_valid(_pointer_card):
+		_pointer_card.modulate.a = 1.0
 	_pointer_card = null
 	_dragging = false
 	if is_instance_valid(_drag_ghost):
@@ -1375,8 +1690,8 @@ func _on_card_pressed(card_id: String) -> void:
 	if _preview_can_submit(_active_preview) and _required(_active_preview).is_empty():
 		_emit_draft(_preview_draft)
 		return
-	_feedback_text = _preview_error(_active_preview)
-	_render_from_local()
+	_feedback_text = "" if UiStyle.web_touch and _may_select(_active_preview) and not _required(_active_preview).is_empty() else _preview_error(_active_preview)
+	_render_selection()
 
 
 func _on_task_pressed(task_id: String) -> void:
@@ -1393,7 +1708,7 @@ func _on_task_pressed(task_id: String) -> void:
 				"payload": {"unit_instance_id": _selected_unit_id, "task_instance_id": task_id}
 			}
 		)
-	elif _touch_pointer:
+	elif _touch_pointer or UiStyle.web_touch:
 		_open_detail_for_uid("task:" + task_id)
 
 
@@ -1411,7 +1726,7 @@ func _on_unit_pressed(unit_id: String) -> void:
 	else:
 		_selected_unit_id = unit_id
 		_selected_card_id = ""
-		_render_from_local()
+		_render_selection()
 
 
 func _try_complete_preview() -> void:
@@ -1420,7 +1735,7 @@ func _try_complete_preview() -> void:
 		_emit_draft(_preview_draft)
 	else:
 		_feedback_text = _preview_error(_active_preview)
-		_render_from_local()
+		_render_selection()
 
 
 func _emit_draft(draft: Dictionary) -> void:
@@ -1434,7 +1749,7 @@ func _emit_draft(draft: Dictionary) -> void:
 	var quote: Variant = _preview(draft)
 	if not _preview_can_submit(quote):
 		_feedback_text = _preview_error(quote)
-		_render_from_local()
+		_render_selection()
 		return
 	_feedback_text = ""
 	_last_action = draft.duplicate(true)
@@ -1501,7 +1816,16 @@ func _cancel_selection() -> void:
 	_active_preview = null
 	_preview_draft = {}
 	_feedback_text = ""
-	_render_from_local()
+	_dragging = false
+	if is_instance_valid(_pointer_card):
+		_pointer_card.modulate.a = 1.0
+	_pointer_card = null
+	if is_instance_valid(_drag_ghost):
+		if is_instance_valid(_drag_ghost.get_parent()):
+			_drag_ghost.get_parent().remove_child(_drag_ghost)
+		_drag_ghost.queue_free()
+	_drag_ghost = null
+	_render_selection()
 	local_selection_changed.emit(selection_snapshot())
 
 
@@ -1800,6 +2124,33 @@ func _render_from_local() -> void:
 	render(current)
 
 
+## Selection changes only affect card/target highlights, gating and the hint.
+## Rebuilding the whole battlefield here costs ~80-100ms on the probe; update
+## the existing controls instead so click/drag stays inside a frame budget.
+func _render_selection() -> void:
+	# A full rebuild used to reset the hover target. Keep keyboard selection
+	# deterministic too: the next motion frame will rebuild hover if needed.
+	# A closed deck panel returns focus to its opener, which must not outrank
+	# the card just selected when the player presses I.
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused is BattlePileButton:
+		focused.release_focus()
+	_hover_target = {}
+	_hovered_card = null
+	_sync_card_visuals()
+	_apply_preview_gating()
+	_apply_lock_state()
+	if is_instance_valid(_hint_label):
+		_hint_label.text = BattleLayout.new()._hint_for(self)
+	var cancel := _buttons.get("battle:cancel") as Button
+	if cancel != null:
+		cancel.visible = not _selected_card_id.is_empty() or not _selected_unit_id.is_empty()
+		cancel.disabled = not cancel.visible
+	_update_feedback_label()
+	if is_instance_valid(_hover_panel):
+		_update_hover_window()
+
+
 func _on_event_presented(event: Dictionary, text: String) -> void:
 	_present_event_visual(event)
 	var notice := _task_event_notice(event)
@@ -1820,12 +2171,19 @@ func _on_event_presented(event: Dictionary, text: String) -> void:
 			audio.play_deadline(int(_dict(event.get("data")).get("after", 0)))
 		else:
 			audio.play_event(str(event.get("type", "")))
-	_feedback_text = text
+	# A settlement notice is history, not a transient selection hint. Keep it
+	# separately so cancel/selection edits cannot make the notice disappear.
+	_event_notice_text = text
+	_feedback_text = ""
 	_update_feedback_label()
 
 
 func _visible_feedback() -> String:
-	return _feedback_text if _task_event_notices.is_empty() else "  ·  ".join(_task_event_notices)
+	if not _task_event_notices.is_empty():
+		return "  ·  ".join(_task_event_notices)
+	if not _feedback_text.is_empty():
+		return _feedback_text
+	return _event_notice_text
 
 
 func _update_feedback_label() -> void:
@@ -2090,6 +2448,7 @@ func _show_map() -> void:
 func _show_deck() -> void:
 	if is_locked():
 		return
+	_detail_return_uid = "battle:deck"
 	_detail_terms.clear()
 	_panel_zone = "deck"
 	_inspect_open = false
@@ -2141,6 +2500,7 @@ func _show_exhaust() -> void:
 func _show_zone(zone: String, title: String) -> void:
 	if is_locked():
 		return
+	_detail_return_uid = "battle:" + zone
 	_detail_terms.clear()
 	_inspect_open = false
 	_panel_zone = zone
@@ -2174,7 +2534,7 @@ func populate_info(parent: Node, on_dark: bool = false) -> void:
 	if cards.is_empty():
 		add_text(column, "这里暂时没有卡牌。", 19, ink)
 	var grid := GridContainer.new()
-	grid.columns = 4 if UiStyle.text_scale <= 1.0 else (3 if UiStyle.text_scale <= 1.25 else 2)
+	grid.columns = maxi(1, int((size.x - 52) / (166 * UiStyle.text_scale + 18))) if UiStyle.web_touch else (4 if UiStyle.text_scale <= 1.0 else (3 if UiStyle.text_scale <= 1.25 else 2))
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 18)
 	grid.add_theme_constant_override("v_separation", 18)
@@ -2274,7 +2634,9 @@ func tutorial_anchor(key: String) -> Rect2:
 			var intent_rect := Rect2()
 			for node in find_children("TaskIntent_*", "Label", true, false):
 				if node is Control and node.is_visible_in_tree():
-					intent_rect = _merge_rect(intent_rect, (node as Control).get_global_rect())
+					var visible := _visible_card_rect(node)
+					if visible.has_area():
+						intent_rect = _merge_rect(intent_rect, visible)
 			var turn := find_child("TurnDdlValue", true, false)
 			if turn is Control and turn.is_visible_in_tree():
 				intent_rect = _merge_rect(intent_rect, (turn as Control).get_global_rect())
@@ -2284,7 +2646,9 @@ func tutorial_anchor(key: String) -> Rect2:
 			for prefix in ["TaskIntent_", "TaskWorkValue_", "TaskTitle_"]:
 				for node in find_children(prefix + "*", "Label", true, false):
 					if node is Control and node.is_visible_in_tree():
-						rect = _merge_rect(rect, (node as Control).get_global_rect())
+						var visible := _visible_card_rect(node)
+						if visible.has_area():
+							rect = _merge_rect(rect, visible)
 			var ddl := find_child("TurnDdlValue", true, false)
 			if ddl is Control and ddl.is_visible_in_tree():
 				rect = _merge_rect(rect, (ddl as Control).get_global_rect())
@@ -2474,7 +2838,7 @@ func _event_text(event: Dictionary) -> String:
 	return (
 		"%s%s%s"
 		% [
-			UiStyle.label(type),
+			BattleEventText.display_name(type),
 			" · " + UiStyle.label(source) if not source.is_empty() else "",
 			suffix
 		]
