@@ -25,6 +25,7 @@ func _ready() -> void:
 	shell.web_play_requested.connect(func(developer_tools: bool): _bridge.confirmPlay(developer_tools))
 	shell.web_section_requested.connect(func(section: String): _bridge.openSection(section))
 	shell.web_records_requested.connect(func(token: String, offset: int, id: String): _bridge.readRecords(token, offset, id))
+	shell.web_coop_request.connect(_coop_request)
 	_bridge.connectGame(_callback)
 	_menu_visible(true)
 
@@ -59,6 +60,15 @@ func _dispatch(args: Array) -> Variant:
 	var operation := str(args[0])
 	var argument := str(args[1])
 	match operation:
+		"coop_features":
+			var features: Variant = JSON.parse_string(argument)
+			if features is Dictionary:
+				shell.web_coop_features = features
+				shell.refresh()
+		"coop":
+			var response: Variant = SnapshotCodec.normalize_numbers(JSON.parse_string(argument))
+			if response is Dictionary:
+				shell.receive_coop(response)
 		"tutorial_online":
 			shell.web_first_play_tutorial = argument == "true"
 		"account_features":
@@ -118,6 +128,19 @@ func _dispatch(args: Array) -> Variant:
 		"refresh":
 			shell.refresh()
 	return ""
+
+
+func _coop_request(operation: String, value: Variant) -> void:
+	match operation:
+		"close", "disconnect":
+			_bridge.closeCoop()
+		"send":
+			if not _bridge.sendCoop(JSON.stringify(value)):
+				shell.receive_coop({"type": "error", "data": "TEMPORARILY_UNAVAILABLE"})
+		"copy":
+			_bridge.copyCoop(str(value))
+		_:
+			_bridge.openCoop(operation, JSON.stringify(value) if value is Dictionary else str(value))
 
 
 func _valid_account_id(value: String) -> bool:

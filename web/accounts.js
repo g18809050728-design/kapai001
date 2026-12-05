@@ -77,6 +77,12 @@
     let guestRecords = new Map();
     let needsUpload = false;
     const conflicts = new Map();
+    let coopSocket;
+    let coopScope = 0;
+    let coopBusy = false;
+    let coopPending;
+    let coopServerClock = 0;
+    const coopRequests = new Map();
 
     try {
         guestSelected = sessionStorage.getItem(guestChoice) === 'true';
@@ -121,6 +127,150 @@
         const response = await result.json();
         if (!result.ok) throw Object.assign(new Error(response.detail), { response, status: result.status });
         return response;
+    }
+
+    function coopEvent(type, data) {
+        game('coop', JSON.stringify({ type, data }));
+    }
+
+    function coopError(error) {
+        if (error === 'login_required' || error === 'account_changed') {
+            publishMenu('login', statuses[error]);
+        } else {
+            coopEvent('error', error);
+        }
+    }
+
+    function closeCoop() {
+        coopScope++;
+        coopBusy = false;
+        coopPending = undefined;
+        coopRequests.clear();
+        const socket = coopSocket;
+        coopSocket = undefined;
+        socket?.close();
+    }
+
+    async function openCoop(operation, value = '') {
+        if (coopBusy || menuState !== 'ready' || !account || flags.coop !== true) return;
+        const scope = coopScope;
+        const userId = account.user_id;
+        const current = () => scope === coopScope && account?.user_id === userId;
+        coopBusy = true;
+        try {
+            if (operation === 'list' || operation === 'lobby') {
+                const result = await request(operation === 'lobby' ? '/coop/lobby' : '/me/coop/rooms');
+                coopServerClock = result.server_time_ms - Date.now() || 0;
+                if (current()) coopEvent(operation === 'lobby' ? 'lobby' : 'rooms', result.rooms);
+                return;
+            }
+            const form = value.startsWith('{') ? JSON.parse(value) : {};
+            if (operation === 'settings') {
+                const { room_id, ...settings } = form;
+                if (!/^[0-9a-f-]{36}$/.test(room_id)) throw new Error('ROOM_NOT_FOUND');
+                const result = await request('/coop/rooms/' + room_id + '/settings', 'PUT', settings);
+                if (current()) coopEvent('settings', result);
+                return;
+            }
+            let roomId = value;
+            let invite = '';
+            if (operation === 'create' || operation === 'join' || operation === 'join_public') {
+                let path = '/coop/rooms';
+                let payload = form;
+                if (operation === 'join') {
+                    path += '/join';
+                    payload = { ...form, invite_code: form.invite_code ?? value };
+                } else if (operation === 'join_public') {
+                    path = '/coop/lobby/join';
+                }
+                const { password, ...intent } = payload;
+                const key = operation + ':' + JSON.stringify(intent);
+                const requestId = coopRequests.get(key) ?? crypto.randomUUID();
+                coopRequests.set(key, requestId);
+                const result = await request(path, 'POST', { ...payload, request_id: requestId }).catch(error => {
+                    if (current() && error.status >= 400 && error.status < 500) coopRequests.delete(key);
+                    throw error;
+                });
+                if (!current()) return;
+                coopRequests.delete(key);
+                roomId = result.room_id;
+                invite = result.invite_code;
+            }
+            if (!/^[0-9a-f-]{36}$/.test(roomId)) throw new Error('ROOM_NOT_FOUND');
+            const roomPath = '/coop/rooms/' + roomId;
+            if (operation === 'open') {
+                const room = await request(roomPath);
+                invite = room.invite_code || '';
+            }
+            if (!current()) return;
+            const notice = { room_id: roomId, invite_code: invite };
+            coopEvent('opening', notice);
+            const connect = () => {
+                if (!current()) return;
+                const url = new URL(api + roomPath + '/stream?protocol_version=1', location.href);
+                url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const socket = new WebSocket(url);
+                coopSocket = socket;
+                let received = false;
+                socket.onmessage = event => {
+                    if (!current() || coopSocket !== socket) return;
+                    const message = JSON.parse(event.data);
+                    if (message.type === 'room_snapshot' || message.type === 'room_update') {
+                        message.clock_offset_ms = coopServerClock;
+                        received = true;
+                    }
+                    if (message.type === 'receipt' && message.command_id === coopPending?.command_id &&
+                        message.error !== 'TEMPORARILY_UNAVAILABLE') coopPending = undefined;
+                    coopEvent(message.type, message);
+                };
+                socket.onclose = async event => {
+                    if (!current() || coopSocket !== socket) return;
+                    coopSocket = undefined;
+                    if (event.reason === 'ROOM_LEFT') {
+                        void openCoop(flags.coop_lobby ? 'lobby' : 'list');
+                        return;
+                    }
+                    if (event.code === 1008 || event.code === 1002 || !received) {
+                        let error = event.reason || (received ? 'SEAT_TAKEN_OVER' : 'TEMPORARILY_UNAVAILABLE');
+                        try { await request(roomPath); }
+                        catch (failure) { error = failure.message; }
+                        if (current()) coopError(error);
+                        return;
+                    }
+                    coopEvent('reconnecting', notice);
+                    setTimeout(() => { if (current() && !coopSocket) connect(); }, 1000);
+                };
+            };
+            coopSocket?.close();
+            coopPending = undefined;
+            connect();
+        } catch (error) {
+            if (!current()) return;
+            const reason = error.status ? error.message : 'TEMPORARILY_UNAVAILABLE';
+            if (['login_required', 'account_changed'].includes(reason) || operation === 'open') coopError(reason);
+            else coopEvent('lobby_error', { operation, reason });
+        } finally {
+            if (current()) coopBusy = false;
+        }
+    }
+
+    function sendCoop(serialized) {
+        if (coopSocket?.readyState !== WebSocket.OPEN) return false;
+        const message = JSON.parse(serialized);
+        if (message.type === 'command') {
+            if (coopPending) {
+                const fields = ['room_id', 'match_id', 'phase_id', 'action'];
+                if (fields.every(key => coopPending[key] === message[key]) &&
+                    JSON.stringify(coopPending.payload) === JSON.stringify(message.payload)) {
+                    coopSocket.send(JSON.stringify(coopPending));
+                    return true;
+                }
+            }
+            message.command_id = crypto.randomUUID();
+            coopPending = message;
+        }
+        coopSocket.send(JSON.stringify(message));
+        return true;
     }
 
     function element(name, text, parent) {
@@ -367,6 +517,7 @@
     }
 
     function publishMenu(state, message = '') {
+        if (state !== 'ready') closeCoop();
         menuState = state;
         if (state === 'guest' || state === 'ready') game('recover_records', state === 'guest' ? guestScope : '');
         game('account_menu', state, String(flags.registration === true), account?.nickname || '', message, account?.role || '');
@@ -1913,6 +2064,8 @@
             flags = await request('/features', 'GET', undefined, '');
             active = flags.accounts === true;
             game('account_features', String(active));
+            game('coop_features', JSON.stringify({ available: flags.coop === true, create: flags.coop_create === true,
+                lobby: flags.coop_lobby === true }));
             if (!confirmingAccount) {
                 if (guestSelected && active) {
                     openAccountLink();
@@ -1983,6 +2136,15 @@
             void boot();
         },
         reply(value) { reply = value; },
+        openCoop(operation, value) { queueMicrotask(() => openCoop(operation, value)); },
+        closeCoop,
+        sendCoop,
+        copyCoop(value) {
+            return navigator.clipboard?.writeText(value).then(
+                () => coopEvent('notice', '邀请码已复制。'),
+                () => coopEvent('notice', '可选中邀请码后手动复制。')
+            );
+        },
         showMenu(show, canSwitch) {
             const changed = visible !== show || closed !== canSwitch;
             visible = show;

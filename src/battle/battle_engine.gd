@@ -835,6 +835,94 @@ func _start_card_resolution(
 func _end_turn(
 	state: BattleState, payload: Dictionary, rng: RandomSource, events: Array[RuleEvent]
 ) -> GameResult:
+	var ruleset_result := _loaded_ruleset()
+	if not ruleset_result.ok:
+		return ruleset_result
+	var retained := _end_turn_retention(state, payload, ruleset_result.data)
+	if not retained.ok:
+		return retained
+	var personal := _finish_player_action(state, retained.data, ruleset_result.data, rng, events)
+	if not personal.ok or state.phase == "finished":
+		return personal
+	var phase_result := _set_phase(state, events, "enemy_prepare")
+	if not phase_result.ok:
+		return phase_result
+	for task: Dictionary in state.tasks:
+		if not _retains_shield(task):
+			task.shield = 0
+	var erosion_window := _v3_erosion_window(state, rng, events)
+	if not erosion_window.ok:
+		return erosion_window
+	if state.phase == "finished":
+		return GameResult.success(null)
+	phase_result = _set_phase(state, events, "enemy_skill")
+	if not phase_result.ok:
+		return phase_result
+	var pending_summons: Array[Dictionary] = []
+	var pending_transforms: Array[Dictionary] = []
+	var enemy_count := 0 if _test_switch("freeze_enemy") else state.tasks.size()
+	for task_index in enemy_count:
+		var task: Dictionary = state.tasks[task_index]
+		if int(task.get("eligible_round", 1)) > state.round_index:
+			continue
+		var intent: Dictionary = task.get("intent_snapshot", {})
+		var skill_result := _execute_intent_skill(
+			state, task_index, intent, rng, events, pending_summons, pending_transforms
+		)
+		if not skill_result.ok:
+			return skill_result
+		if state.phase == "finished":
+			return GameResult.success(null)
+	phase_result = _set_phase(state, events, "enemy_pressure")
+	if not phase_result.ok:
+		return phase_result
+	var pressure_index := 0
+	while not _test_switch("freeze_enemy") and pressure_index < state.tasks.size():
+		var task: Dictionary = state.tasks[pressure_index]
+		if int(task.get("eligible_round", 1)) <= state.round_index:
+			var task_id := str(task.get("task_id", ""))
+			var intent: Dictionary = task.get("intent_snapshot", {})
+			var pressure := intent_pressure(state, task, ruleset_result.data)
+			var times := maxi(1, int(intent.get("pressure_times", 1)))
+			for segment_index in times:
+				if pressure > 0:
+					_apply_pressure(
+						state,
+						pressure,
+						bool(intent.get("pressure_all", false)),
+						events,
+						segment_index,
+						task_id
+					)
+					if state.phase == "finished":
+						return GameResult.success(null)
+			if bool(intent.get("self_destruct", false)):
+				_self_destruct_task(state, pressure_index, events)
+				if state.phase == "finished":
+					return GameResult.success(null)
+				continue
+		pressure_index += 1
+	var enemy := _finish_enemy_action(state, pending_transforms, pending_summons, events)
+	if not enemy.ok:
+		return enemy
+	var round_end := _finish_player_round(state, rng, events)
+	if not round_end.ok or state.phase == "finished":
+		return round_end
+	var ddl_before := state.ddl
+	if not _try_hold_ddl(state, events) and not _test_switch("freeze_ddl"):
+		state.ddl = maxi(0, state.ddl - 1)
+		_add_event(events, "ddl_ticked", "", [], {"before": ddl_before, "after": state.ddl})
+	if state.ddl == 0 and not state.tasks.is_empty() and not _test_switch("freeze_outcome") and not _test_switch("freeze_ddl"):
+		_finish_battle(state, "lost", "deadline_expired", events)
+		return GameResult.success(null)
+	var previous_round := state.round_index
+	var advanced := _advance_round(state, ruleset_result.data, events)
+	if not advanced.ok:
+		return advanced
+	return _run_player_prepare(state, ruleset_result.data, previous_round, rng, events)
+
+
+func _end_turn_retention(state: BattleState, payload: Dictionary, rules: Dictionary) -> GameResult:
 	if state.phase != "player_action":
 		return _failure(
 			GameConstants.ERROR_WRONG_PHASE,
@@ -868,12 +956,15 @@ func _end_turn(
 				{"card_id": str(card_id)},
 			)
 		selected_retained.append(card_id)
-	var ruleset_result := _loaded_ruleset()
-	if not ruleset_result.ok:
-		return ruleset_result
-	if selected_retained.size() > int(ruleset_result.data.battle.get("base_retention_count", 0)):
+	if selected_retained.size() > int(rules.battle.get("base_retention_count", 0)):
 		return _failure(GameConstants.ERROR_INVALID_TARGET, "error.battle.retention_limit", {})
 	retained.append_array(selected_retained)
+	return GameResult.success(retained)
+
+
+func _finish_player_action(
+	state: BattleState, retained: Array, rules: Dictionary, rng: RandomSource, events: Array[RuleEvent]
+) -> GameResult:
 	var rx_enabled := BattleRelicPilot.has_any(state)
 	if rx_enabled:
 		var bonus := _rx_roster.action_end(state,rng,events)
@@ -953,7 +1044,7 @@ func _end_turn(
 		unit.actions_taken = int(unit.get("actions_taken", 0)) + 1
 		var vitality_before := int(unit.get("vitality", 0))
 		var unit_vitality_cost := int(
-			ruleset_result.data.battle.get("unit_action_vitality_cost", 1)
+			rules.battle.get("unit_action_vitality_cost", 1)
 		)
 		unit.vitality = maxi(0, vitality_before - unit_vitality_cost - extra_partner_cost)
 		if unit.vitality == 0:
@@ -996,64 +1087,13 @@ func _end_turn(
 			}
 		)
 	state.retained_card_ids.clear()
-	phase_result = _set_phase(state, events, "enemy_prepare")
-	if not phase_result.ok:
-		return phase_result
-	for task: Dictionary in state.tasks:
-		if not _retains_shield(task):
-			task.shield = 0
-	var erosion_window := _v3_erosion_window(state, rng, events)
-	if not erosion_window.ok:
-		return erosion_window
-	if state.phase == "finished":
-		return GameResult.success(null)
-	phase_result = _set_phase(state, events, "enemy_skill")
-	if not phase_result.ok:
-		return phase_result
-	var pending_summons: Array[Dictionary] = []
-	var pending_transforms: Array[Dictionary] = []
-	var enemy_count := 0 if _test_switch("freeze_enemy") else state.tasks.size()
-	for task_index in enemy_count:
-		var task: Dictionary = state.tasks[task_index]
-		if int(task.get("eligible_round", 1)) > state.round_index:
-			continue
-		var intent: Dictionary = task.get("intent_snapshot", {})
-		var skill_result := _execute_intent_skill(
-			state, task_index, intent, rng, events, pending_summons, pending_transforms
-		)
-		if not skill_result.ok:
-			return skill_result
-		if state.phase == "finished":
-			return GameResult.success(null)
-	phase_result = _set_phase(state, events, "enemy_pressure")
-	if not phase_result.ok:
-		return phase_result
-	var pressure_index := 0
-	while not _test_switch("freeze_enemy") and pressure_index < state.tasks.size():
-		var task: Dictionary = state.tasks[pressure_index]
-		if int(task.get("eligible_round", 1)) <= state.round_index:
-			var task_id := str(task.get("task_id", ""))
-			var intent: Dictionary = task.get("intent_snapshot", {})
-			var pressure := intent_pressure(state, task, ruleset_result.data)
-			var times := maxi(1, int(intent.get("pressure_times", 1)))
-			for segment_index in times:
-				if pressure > 0:
-					_apply_pressure(
-						state,
-						pressure,
-						bool(intent.get("pressure_all", false)),
-						events,
-						segment_index,
-						task_id
-					)
-					if state.phase == "finished":
-						return GameResult.success(null)
-			if bool(intent.get("self_destruct", false)):
-				_self_destruct_task(state, pressure_index, events)
-				if state.phase == "finished":
-					return GameResult.success(null)
-				continue
-		pressure_index += 1
+	return GameResult.success(null)
+
+
+func _finish_enemy_action(
+	state: BattleState, pending_transforms: Array[Dictionary], pending_summons: Array[Dictionary],
+	events: Array[RuleEvent]
+) -> GameResult:
 	_tick_pressure_window_statuses(state, events)
 	for pending: Dictionary in pending_transforms:
 		var transform_result := _transform_task(
@@ -1067,9 +1107,13 @@ func _end_turn(
 		)
 		if not summon_result.ok:
 			return summon_result
-	phase_result = _set_phase(state, events, "round_end")
-	if not phase_result.ok:
-		return phase_result
+	return GameResult.success(null)
+
+
+func _finish_player_round(state: BattleState, rng: RandomSource, events: Array[RuleEvent]) -> GameResult:
+	var phase := _set_phase(state, events, "round_end")
+	if not phase.ok:
+		return phase
 	if state.scene is Dictionary:
 		var scene_definition := _catalog.get_definition(
 			"scene", str(state.scene.get("definition_id", ""))
@@ -1085,16 +1129,17 @@ func _end_turn(
 		_check_battle_outcome(state, events)
 		if state.phase == "finished":
 			return GameResult.success(null)
-	var ddl_before := state.ddl
-	if ddl_before == 1 and BattleRelicRoster.available(state,"RX-C35") and BattleRelicRoster.value(state,"RX-C35","paid_strategy","round") > 0 and int(state.counters.get("round|played:work|played",0)) == 0:
+	return GameResult.success(null)
+
+
+func _try_hold_ddl(state: BattleState, events: Array[RuleEvent]) -> bool:
+	if state.ddl == 1 and BattleRelicRoster.available(state,"RX-C35") and BattleRelicRoster.value(state,"RX-C35","paid_strategy","round") > 0 and int(state.counters.get("round|played:work|played",0)) == 0:
 		_rx_roster.pulse(state,"RX-C35","pause_ddl",1,1,events,[],true,"保留 DDL")
-	elif not _test_switch("freeze_ddl"):
-		state.ddl = maxi(0, state.ddl - 1)
-		_add_event(events, "ddl_ticked", "", [], {"before": ddl_before, "after": state.ddl})
-	if state.ddl == 0 and not state.tasks.is_empty() and not _test_switch("freeze_outcome") and not _test_switch("freeze_ddl"):
-		_finish_battle(state, "lost", "deadline_expired", events)
-		return GameResult.success(null)
-	var previous_round := state.round_index
+		return true
+	return false
+
+
+func _advance_round(state: BattleState, rules: Dictionary, events: Array[RuleEvent]) -> GameResult:
 	state.round_index += 1
 	for unit: Dictionary in state.units:
 		var relax_before := int(unit.get("relax", 0))
@@ -1117,7 +1162,7 @@ func _end_turn(
 				task.intent_snapshot = intents[cursor].duplicate(true)
 				task.shield = (_scaled_shield(
 					state,
-					ruleset_result.data,
+					rules,
 					str(task.get("task_id", "")),
 					int(task.intent_snapshot.get("shield", 0))
 				))
@@ -1143,7 +1188,7 @@ func _end_turn(
 		if not copy_result.ok:
 			return copy_result
 	_add_event(events, "round_started", "", [], {"round_index": state.round_index})
-	return _run_player_prepare(state, ruleset_result.data, previous_round, rng, events)
+	return GameResult.success(null)
 
 
 func _execute_effect_list(
@@ -1243,9 +1288,10 @@ func intent_pressure(state: BattleState, task: Dictionary, rules: Dictionary = {
 	var pressure := int(intent.get("pressure", 0))
 	var brainstorm := int(projected.get("brainstorm", _status_stacks(state, "brainstorm", task_id)))
 	pressure += brainstorm * int(brainstorm_rules.get("pressure_per_stack", 0))
+	var unit_count := int(projected.get("unit_count", state.units.size()))
 	var per_unit := int(intent.get("pressure_per_unit", 0))
 	if per_unit > 0:
-		var scaled := per_unit * state.units.size()
+		var scaled := per_unit * unit_count
 		var scaled_cap := int(intent.get("pressure_per_unit_cap", scaled))
 		pressure += mini(scaled, maxi(0, scaled_cap))
 	var per_vitality := int(intent.get("pressure_per_vitality", 0))
@@ -1254,6 +1300,7 @@ func intent_pressure(state: BattleState, task: Dictionary, rules: Dictionary = {
 		pressure += per_vitality * int(int(projected.get("vitality", state.player.get("vitality", 0))) / maxi(1, step))
 	if int(projected.get("shield", task.get("shield", 0))) > 0:
 		pressure += int(intent.get("pressure_when_shield", 0))
+	var counters: Dictionary = projected.get("counters", state.counters)
 	var per_card_type: Variant = intent.get("pressure_per_card_type", {})
 	if per_card_type is Dictionary:
 		for card_type in per_card_type:
@@ -1261,9 +1308,9 @@ func intent_pressure(state: BattleState, task: Dictionary, rules: Dictionary = {
 				GameConstants.COUNTER_SCOPE_BATTLE, "card_type:" + str(card_type), &"played"
 			)
 			pressure += (
-				int(per_card_type[card_type]) * int(state.counters.get(played_key, 0))
+				int(per_card_type[card_type]) * int(counters.get(played_key, 0))
 			)
-	if state.units.is_empty():
+	if unit_count == 0:
 		var no_unit_mult := int(intent.get("pressure_no_unit_mult", 100))
 		if no_unit_mult != 100:
 			pressure = int(ceil(pressure * no_unit_mult / 100.0))
@@ -3542,9 +3589,9 @@ func _advance_or_remove_task(
 
 
 func _check_battle_outcome(state: BattleState, events: Array[RuleEvent]) -> void:
-	if state.phase == "finished" or _test_switch("freeze_outcome"):
+	if state.phase == "finished" or state.defer_outcome_check or _test_switch("freeze_outcome"):
 		return
-	if int(state.player.get("vitality", 0)) <= 0:
+	if int(state.player.get("vitality", 0)) <= 0 and state.other_living_players == 0:
 		_finish_battle(state, "lost", "vitality_depleted", events)
 	elif not _has_required_task(state):
 		_finish_battle(state, "won", "tasks_completed", events)
@@ -3708,9 +3755,8 @@ func _remove_holder_statuses(state: BattleState, holder_id: String) -> void:
 func _finish_battle(
 	state: BattleState, result: String, reason: String, events: Array[RuleEvent]
 ) -> void:
-	if result == "won" and BattleRelicRoster.available(state,"RX-C19") and int(state.player.vitality) * 2 <= int(state.player.max_vitality):
-		var gain := _rx_roster.resource(state,"vitality",3,"RX-C19",events)
-		if gain > 0: _rx_roster.pulse(state,"RX-C19","won_low_vitality",gain,1,events,[],true,"恢复精力")
+	if result == "won":
+		_run_victory_bonus(state, events)
 	var outcome := {
 		"battle_id": state.battle_id,
 		"result": result,
@@ -3727,6 +3773,12 @@ func _finish_battle(
 		[],
 		{"result": result, "reason": reason, "remaining_vitality": outcome.remaining_vitality}
 	)
+
+
+func _run_victory_bonus(state: BattleState, events: Array[RuleEvent]) -> void:
+	if BattleRelicRoster.available(state,"RX-C19") and int(state.player.vitality) * 2 <= int(state.player.max_vitality):
+		var gain := _rx_roster.resource(state,"vitality",3,"RX-C19",events)
+		if gain > 0: _rx_roster.pulse(state,"RX-C19","won_low_vitality",gain,1,events,[],true,"恢复精力")
 
 
 func _draw_cards(
@@ -5932,7 +5984,8 @@ func _v3_induced_window(
 
 
 func _v3_erosion_window(
-	state: BattleState, rng: RandomSource, events: Array[RuleEvent]
+	state: BattleState, rng: RandomSource, events: Array[RuleEvent],
+	only_task_id: String = "", rx_bonus_used: bool = false
 ) -> GameResult:
 	var times := 1
 	if state.v3.has("abilities"):
@@ -5948,8 +6001,9 @@ func _v3_erosion_window(
 				):
 					times = maxi(times, int(effect.get("times", 1)))
 	var snapshot: Array[String] = []
-	var rx_bonus_used := false
 	for task: Dictionary in state.tasks:
+		if not only_task_id.is_empty() and task.task_id != only_task_id:
+			continue
 		if _status_stacks(state, "erosion", str(task.get("task_id", ""))) > 0:
 			snapshot.append(str(task.get("task_id", "")))
 	for task_id in snapshot:
@@ -5969,7 +6023,7 @@ func _v3_erosion_window(
 			if not completed.ok:
 				return completed
 			if state.phase == "finished":
-				return GameResult.success(null)
+				return GameResult.success(rx_bonus_used)
 			task_index = _task_index(state, task_id)
 			if task_index < 0:
 				break
@@ -6011,7 +6065,7 @@ func _v3_erosion_window(
 						"reason": "erosion_window",
 					}
 				)
-	return GameResult.success(null)
+	return GameResult.success(rx_bonus_used)
 
 
 func _register_v3_ability(
@@ -6160,7 +6214,7 @@ func _resolution_error(message: String, details: Dictionary) -> GameResult:
 	)
 
 
-func begin(input: Dictionary) -> GameResult:
+func begin(input: Dictionary, shared: BattleState = null) -> GameResult:
 	if _catalog == null or _catalog.get_info() == null:
 		return _failure(
 			GameConstants.ERROR_ENGINE_NOT_READY, "battle.catalog.not_ready", {"operation": "begin"}
@@ -6225,6 +6279,13 @@ func begin(input: Dictionary) -> GameResult:
 			}
 		)
 	)
+	if shared != null:
+		state.tasks.assign(shared.tasks.duplicate(true))
+		state.statuses.assign(shared.statuses.duplicate(true))
+		state.source_registry = shared.source_registry.duplicate(true)
+		state.next_instance_seq = shared.next_instance_seq
+		state.next_creation_order = shared.next_creation_order
+		state.ddl = shared.ddl
 	for id in input.get("rx_run",{}):
 		BattleRelicRoster.mark(state,id,"from_run",int(input.rx_run[id]))
 	var player_id := _new_instance_id(state, "p")
@@ -6248,7 +6309,7 @@ func begin(input: Dictionary) -> GameResult:
 		state.card_by_id[card_id] = card
 		card_ids.append(card_id)
 
-	for member_id in member_ids:
+	for member_id in member_ids if shared == null else []:
 		var task_definition: Dictionary = context.tasks[member_id]
 		var initial_phase: Dictionary = task_definition.phases[0]
 		var intent: Dictionary = initial_phase.intents[0].duplicate(true)

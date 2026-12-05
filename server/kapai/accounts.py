@@ -174,6 +174,9 @@ def features():
         "reset": enabled("ACCOUNTS") and mail_available(),
         "cloud": enabled("ACCOUNTS") and enabled("CLOUD"),
         "admin": enabled("ACCOUNTS") and enabled("ADMIN"),
+        "coop": enabled("ACCOUNTS") and enabled("COOP"),
+        "coop_create": enabled("ACCOUNTS") and enabled("COOP") and enabled("COOP_CREATE"),
+        "coop_lobby": enabled("ACCOUNTS") and enabled("COOP"),
     }
 
 

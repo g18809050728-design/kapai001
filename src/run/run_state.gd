@@ -29,6 +29,7 @@ var outcome: String
 var awaiting_ending: bool
 var ending_draft: Dictionary
 var campaign: Dictionary
+var coop_used_services := {}
 
 
 func _init(values: Dictionary = {}) -> void:
@@ -91,6 +92,7 @@ func copy_for_write() -> RunState:
 		pending_reward.copy_for_write() if pending_reward is Object else result.pending_reward
 	)
 	result.settlement = settlement.copy_for_write() if settlement is Object else result.settlement
+	result.coop_used_services = coop_used_services.duplicate()
 	return result
 
 
@@ -156,6 +158,8 @@ func reachable_node_ids() -> Array[String]:
 
 
 func next_instance_id(prefix: String) -> String:
+	if run_id.begins_with("coop_"):
+		prefix = run_id + "_" + prefix
 	var instance_id := "%s_%06d" % [prefix, next_instance_seq]
 	next_instance_seq += 1
 	return instance_id

@@ -1,0 +1,583 @@
+"""Account-scoped room and stream endpoints for the cooperating rule service."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import secrets
+from contextlib import contextmanager
+from threading import Lock
+from uuid import UUID, uuid4
+
+import anyio
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy.exc import SQLAlchemyError
+
+from kapai.accounts import limited, session_user
+from kapai.coop_store import Unavailable, canonical, timestamp, worker_for
+from kapai.db import execute, one
+from kapai.runtime import ORIGIN, enabled, engine
+
+router = APIRouter()
+PROTOCOL = 1
+MAX_MESSAGE = 16_384
+log = logging.getLogger(__name__)
+listeners_lock = Lock()
+listeners = {}
+room_locks_lock = Lock()
+room_locks = {}
+stream_locks = {}
+UPDATE_DELAY = 0.055
+SESSION_CHECK_SECONDS = 5.0
+MAX_SEATS = 4
+room_passwords = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
+
+
+def notify_rooms(room_ids):
+    with listeners_lock:
+        for room_id in room_ids:
+            for loop, changed in listeners.get(room_id, ()):
+                try:
+                    loop.call_soon_threadsafe(changed.set)
+                except RuntimeError:
+                    if not loop.is_closed():
+                        raise
+
+
+@contextmanager
+def watch_room(room_id):
+    changed = asyncio.Event()
+    subscriber = (asyncio.get_running_loop(), changed)
+    with listeners_lock:
+        listeners.setdefault(room_id, set()).add(subscriber)
+    try:
+        yield changed
+    finally:
+        with listeners_lock:
+            listeners[room_id].discard(subscriber)
+            if not listeners[room_id]:
+                del listeners[room_id]
+
+
+class InviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+
+
+class RoomSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_public: bool = False
+    password: SecretStr | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CreateRequest(RoomSettings, InviteRequest):
+    pass
+
+
+class JoinRequest(InviteRequest):
+    invite_code: str = Field(min_length=12, max_length=24, pattern=r"^[A-Za-z0-9_-]+$")
+    password: SecretStr | None = Field(default=None, min_length=1, max_length=64)
+
+
+class LobbyJoinRequest(InviteRequest):
+    room_id: UUID
+    password: SecretStr | None = Field(default=None, min_length=1, max_length=64)
+
+
+def require_enabled():
+    if not enabled("COOP"):
+        raise HTTPException(404, "COOP_DISABLED")
+
+
+@contextmanager
+def serialize_room(room_id):
+    with room_locks_lock:
+        lock, references = room_locks.get(room_id, (None, 0))
+        if lock is None:
+            lock = Lock()
+        room_locks[room_id] = (lock, references + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with room_locks_lock:
+            lock, references = room_locks[room_id]
+            if references == 1:
+                del room_locks[room_id]
+            else:
+                room_locks[room_id] = (lock, references - 1)
+
+
+@contextmanager
+def transaction(room_id):
+    with serialize_room(room_id), engine.connect() as db:
+        info = db.info
+        try:
+            with db.begin():
+                yield db
+        except HTTPException:
+            if info.get("coop_changed"):
+                worker_for(room_id).invalidate(room_id)
+            raise
+        except Exception:
+            worker_for(room_id).invalidate(room_id)
+            raise
+        finally:
+            changed = info.pop("coop_changed", False)
+    if changed:
+        notify_rooms((room_id,))
+
+
+def room_row(db, room_id):
+    room = one(db, """
+        SELECT room_id, invite_code, state, rules_version, content_hash, journal_seq, checkpoint_seq,
+               next_alarm, is_public, password_hash, host_seat_no
+        FROM coop_rooms WHERE room_id=:room FOR UPDATE
+    """, room=room_id)
+    if room is None:
+        raise HTTPException(404, "ROOM_NOT_FOUND")
+    return dict(room)
+
+
+def locked_room(db, room_id):
+    room = room_row(db, room_id)
+    worker_for(room_id).recover(db, room)
+    return room
+
+
+def require_member(db, room_id, user_id):
+    seat = one(db, "SELECT seat_no FROM coop_members WHERE room_id=:room AND user_id=:user",
+               room=room_id, user=user_id)
+    if seat is None:
+        raise HTTPException(404, "NOT_ROOM_MEMBER")
+    return seat["seat_no"]
+
+
+def sweep_due():
+    now = timestamp()
+    with engine.connect() as db:
+        rooms = execute(db, "SELECT room_id FROM coop_rooms WHERE next_alarm<=:now ORDER BY next_alarm LIMIT 20",
+                        now=now).scalars().all()
+    for room_id in rooms:
+        try:
+            with transaction(room_id) as db:
+                room = locked_room(db, room_id)
+                if room["next_alarm"] is None or room["next_alarm"] > now:
+                    continue
+                worker = worker_for(room_id)
+                lifecycle = worker.call({"op": "lifecycle", "room_id": room_id})
+                worker.write(db, room, "tick", "server", previous_revision=lifecycle["revision"], accepted_at_ms=now)
+                worker.checkpoint(db, room)
+        except Unavailable as error:
+            log.warning("Coop timer unavailable for room %s (%s)", room_id, error)
+
+
+async def run_timers(stop):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(sweep_due)
+        except SQLAlchemyError:
+            log.warning("Coop timer database unavailable")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=0.5)
+        except TimeoutError:
+            pass
+
+
+def committed_view(room, user_id, base_revision=-1):
+    view = worker_for(room["room_id"]).call({
+        "op": "snapshot", "room_id": room["room_id"], "account_id": user_id,
+        "base_revision": base_revision,
+    })
+    if view.get("type") not in ("room_snapshot", "room_update"):
+        raise HTTPException(404, view["error"])
+    return view
+
+
+def apply_due_alarm(db, room, user_id, now):
+    alarm = room["next_alarm"]
+    if alarm is not None and alarm <= now:
+        worker = worker_for(room["room_id"])
+        status = worker.call({"op": "lifecycle", "room_id": room["room_id"]})
+        worker.write(db, room, "tick", user_id, previous_revision=status["revision"], accepted_at_ms=now)
+
+
+def invite_reply(room, seat):
+    return {"room_id": room["room_id"], "invite_code": room["invite_code"], "seat_no": seat}
+
+
+def lobby_settings(room):
+    return {"is_public": bool(room["is_public"]), "has_password": room["password_hash"] is not None}
+
+
+def with_lobby_settings(view, room):
+    if view.get("status") == "lobby":
+        view["settings"] = lobby_settings(room)
+    return view
+
+
+def verify_room_password(room, password):
+    if room["password_hash"] is None:
+        return
+    if password is None:
+        raise HTTPException(403, "ROOM_PASSWORD_REQUIRED")
+    try:
+        room_passwords.verify(room["password_hash"], password.get_secret_value())
+    except VerifyMismatchError:
+        raise HTTPException(403, "ROOM_PASSWORD_INCORRECT") from None
+
+
+def open_room(data, request, action):
+    require_enabled()
+    if action == "create" and not enabled("COOP_CREATE"):
+        raise HTTPException(503, "COOP_CREATE_DISABLED")
+    request_id = str(data.request_id)
+    # Authorize membership on a retry. Never persist a fast digest of a room password.
+    intent = data.model_dump(mode="json", exclude_defaults=True, exclude={"password"})
+    fingerprint = hashlib.sha256(canonical(intent).encode()).hexdigest()
+    room_id = str(uuid4())
+    if action == "join":
+        with engine.connect() as db:
+            user_id = session_user(db, request)["user_id"]
+            if isinstance(data, LobbyJoinRequest):
+                room_id = str(data.room_id)
+            else:
+                invitation = one(db, "SELECT room_id FROM coop_rooms WHERE invite_code=:code", code=data.invite_code)
+                if invitation is not None:
+                    room_id = invitation["room_id"]
+        if data.password is not None:
+            limited(request, "coop_room_password", f"{user_id}:{room_id}", attempts=8)
+    with transaction(room_id) as db:
+        user = session_user(db, request)
+        user_id = user["user_id"]
+        # Serializes the same account's room creation and invite retries.
+        one(db, "SELECT user_id FROM users WHERE user_id=:user FOR UPDATE", user=user_id)
+        duplicate = one(db, """
+            SELECT room_id,fingerprint FROM coop_invitations
+            WHERE user_id=:user AND action=:action AND request_id=:request
+        """, user=user_id, action=action, request=request_id)
+        if duplicate:
+            if duplicate["fingerprint"] != fingerprint:
+                raise HTTPException(409, "COMMAND_ID_CONFLICT")
+            previous = duplicate["room_id"]
+            seat = require_member(db, previous, user_id)
+            room = one(db, "SELECT room_id, invite_code FROM coop_rooms WHERE room_id=:room", room=previous)
+            return invite_reply(room, seat)
+        if action == "create":
+            worker = worker_for(room_id)
+            info = worker.call({"op": "info"})
+            execute(db, """
+                INSERT INTO coop_rooms (room_id,invite_code,content_hash,rules_version,is_public,password_hash)
+                VALUES (:room,:invite,:hash,:version,:public,:password)
+            """, room=room_id, invite=secrets.token_urlsafe(12), hash=info["content_hash"], version=info["rules_version"],
+                    public=data.is_public, password=room_passwords.hash(data.password.get_secret_value()) if data.password else None)
+        room = room_row(db, room_id)
+        if action == "join":
+            existing = one(db, "SELECT seat_no FROM coop_members WHERE room_id=:room AND user_id=:user",
+                           room=room_id, user=user_id)
+            if existing is not None:
+                return invite_reply(room, existing["seat_no"])
+            if isinstance(data, LobbyJoinRequest) and not room["is_public"]:
+                raise HTTPException(404, "ROOM_NOT_FOUND")
+            if room["state"] != "lobby":
+                raise HTTPException(409, "ROOM_CLOSED" if room["state"] == "closed" else "ROOM_ALREADY_STARTED")
+            verify_room_password(room, data.password)
+        worker = worker_for(room_id)
+        worker.recover(db, room)
+        accepted = worker.write(db, room, action, user_id, nickname=user["nickname"])
+        if not accepted["accepted"]:
+            raise HTTPException(409, accepted["error"])
+        execute(db, """
+            INSERT INTO coop_members (room_id,user_id,seat_no) VALUES (:room,:user,:seat)
+            ON DUPLICATE KEY UPDATE seat_no=seat_no
+        """, room=room_id, user=user_id, seat=accepted["seat_no"])
+        execute(db, "INSERT INTO coop_invitations VALUES (:user,:action,:request,:room,:digest)",
+                user=user_id, action=action, request=request_id, room=room_id, digest=fingerprint)
+        worker.checkpoint(db, room)
+        return invite_reply(room, accepted["seat_no"])
+
+
+@router.post("/coop/rooms", status_code=201)
+def create(data: CreateRequest, request: Request):
+    return open_room(data, request, "create")
+
+
+@router.post("/coop/rooms/join")
+def join(data: JoinRequest, request: Request):
+    return open_room(data, request, "join")
+
+
+@router.get("/coop/lobby")
+def list_public_rooms(request: Request):
+    require_enabled()
+    with engine.connect() as db:
+        user_id = session_user(db, request)["user_id"]
+        rows = execute(db, """
+            SELECT r.room_id, u.nickname AS host_name, r.password_hash IS NOT NULL AS has_password,
+                   (SELECT COUNT(*) FROM coop_members m WHERE m.room_id=r.room_id) AS seats,
+                   EXISTS(SELECT 1 FROM coop_members m WHERE m.room_id=r.room_id AND m.user_id=:user) AS joined
+            FROM coop_rooms r
+            JOIN coop_members h ON h.room_id=r.room_id AND h.seat_no=r.host_seat_no
+            JOIN users u ON u.user_id=h.user_id
+            WHERE r.is_public=TRUE AND r.state='lobby'
+            ORDER BY r.updated_at DESC,r.room_id LIMIT 100
+        """, user=user_id).mappings()
+        return {"rooms": [{**row, "has_password": bool(row["has_password"]), "joined": bool(row["joined"]),
+                           "capacity": MAX_SEATS} for row in rows], "server_time_ms": timestamp()}
+
+
+@router.post("/coop/lobby/join")
+def join_public(data: LobbyJoinRequest, request: Request):
+    return open_room(data, request, "join")
+
+
+@router.put("/coop/rooms/{room_id}/settings")
+def update_room_settings(room_id: UUID, data: RoomSettings, request: Request):
+    require_enabled()
+    requested = str(room_id)
+    with transaction(requested) as db:
+        user_id = session_user(db, request)["user_id"]
+        seat = require_member(db, requested, user_id)
+        room = locked_room(db, requested)
+        if room["state"] != "lobby":
+            raise HTTPException(409, "ROOM_ALREADY_STARTED")
+        if committed_view(room, user_id)["host_seat_no"] != seat:
+            raise HTTPException(403, "HOST_REQUIRED")
+        password = room["password_hash"]
+        if "password" in data.model_fields_set:
+            password = room_passwords.hash(data.password.get_secret_value()) if data.password else None
+        execute(db, "UPDATE coop_rooms SET is_public=:public,password_hash=:password,host_seat_no=:seat WHERE room_id=:room",
+                public=data.is_public, password=password, seat=seat, room=requested)
+        return {"room_id": requested, "is_public": data.is_public, "has_password": password is not None}
+
+
+@router.get("/coop/rooms/{room_id}")
+def read_room(room_id: UUID, request: Request):
+    require_enabled()
+    requested = str(room_id)
+    with transaction(requested) as db:
+        user_id = session_user(db, request)["user_id"]
+        require_member(db, requested, user_id)
+        room = locked_room(db, requested)
+        sequence = room["journal_seq"]
+        apply_due_alarm(db, room, user_id, timestamp())
+        view = committed_view(room, user_id)
+        if view["status"] == "lobby":
+            view["invite_code"] = room["invite_code"]
+        if room["journal_seq"] != sequence:
+            worker_for(requested).checkpoint(db, room)
+        return with_lobby_settings(view, room)
+
+
+@router.get("/me/coop/rooms")
+def list_rooms(request: Request):
+    require_enabled()
+    with engine.connect() as db:
+        user_id = session_user(db, request)["user_id"]
+        rows = execute(db, """
+            SELECT r.room_id,r.state,m.seat_no,r.updated_at FROM coop_rooms r
+            JOIN coop_members m ON m.room_id=r.room_id WHERE m.user_id=:user AND r.state<>'closed'
+            ORDER BY r.updated_at DESC LIMIT 50
+        """, user=user_id).mappings()
+        return {"rooms": [dict(row) for row in rows], "server_time_ms": timestamp()}
+
+
+@router.get("/me/coop/matches/{match_id}")
+def read_match(match_id: UUID, request: Request):
+    require_enabled()
+    with engine.connect() as db:
+        user_id = session_user(db, request)["user_id"]
+        row = one(db, """
+            SELECT m.match_id,m.status,p.seat_no,p.character_id,p.result,p.detail
+            FROM matches m JOIN match_players p ON p.match_id=m.match_id
+            WHERE m.mode='coop' AND m.source='server_authoritative' AND m.match_id=:id AND p.user_id=:user
+        """, id=str(match_id), user=user_id)
+        if row is None:
+            raise HTTPException(404, "MATCH_NOT_FOUND")
+        return {**row, "result": json.loads(row["result"]), "detail": json.loads(row["detail"])}
+
+
+def stream_action(websocket, room_id, generation=None, message=None, disconnect_user=None, base_revision=-1):
+    with transaction(room_id) as db:
+        if disconnect_user is None:
+            user_id = session_user(db, websocket)["user_id"]
+        else:
+            user_id = disconnect_user
+        seat = require_member(db, room_id, user_id)
+        room = locked_room(db, room_id)
+        worker = worker_for(room_id)
+        sequence = room["journal_seq"]
+        now = timestamp()
+        apply_due_alarm(db, room, user_id, now)
+        if disconnect_user is not None:
+            worker.write(db, room, "detach", user_id, generation=generation)
+            if room["journal_seq"] != sequence:
+                worker.checkpoint(db, room)
+            return None, None
+        if generation is None:
+            attached = worker.write(db, room, "attach", user_id)
+            worker.checkpoint(db, room)
+            view = attached["snapshot"]
+            view["write_generation"] = attached["generation"]
+            return with_lobby_settings(view, room), user_id
+        if message is not None and message.get("type") == "command" and isinstance(message.get("action"), str):
+            receipt = worker.write(
+                db, room, "submit", user_id, generation=generation, command=message, accepted_at_ms=now,
+            )
+            leaving = receipt.get("accepted") and message["action"] == "lobby.leave"
+            if leaving:
+                execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat", room=room_id, seat=seat)
+                if seat == room["host_seat_no"]:
+                    execute(db, """
+                        UPDATE coop_rooms SET host_seat_no=COALESCE(
+                            (SELECT MIN(seat_no) FROM coop_members WHERE room_id=:room),0
+                        ) WHERE room_id=:room
+                    """, room=room_id)
+            if room["journal_seq"] != sequence:
+                worker.checkpoint(db, room)
+            return receipt, None if leaving else {"revision": base_revision}
+        status = worker.call({"op": "stream_view", "room_id": room_id, "account_id": user_id,
+                              "generation": generation, "base_revision": base_revision})
+        if not status["accepted"]:
+            if room["journal_seq"] != sequence:
+                worker.checkpoint(db, room)
+            return {"type": "receipt", "command_id": (message or {}).get("command_id"), **status}, None
+        receipt = None
+        if message is not None:
+            if message.get("type") == "battle.preview":
+                receipt = worker.call({
+                    "op": "preview", "room_id": room_id, "account_id": user_id,
+                    "generation": generation, "payload": message.get("payload"),
+                })
+                receipt["type"] = "battle.preview"
+                receipt["request_id"] = message.get("request_id")
+            elif message.get("type") != "snapshot":
+                receipt = {"type": "receipt", "accepted": False, "error": "INVALID_COMMAND", "revision": status["revision"]}
+        if room["journal_seq"] != sequence:
+            worker.checkpoint(db, room)
+        return receipt, with_lobby_settings(status["view"], room) if status["view"] else {"revision": base_revision}
+
+
+async def dispatch_stream(websocket, room, *args):
+    # Queue frames from the same room before taking a thread-pool slot.
+    # HTTP and timers still use the transaction's room lock.
+    key = (asyncio.get_running_loop(), room)
+    if key not in stream_locks:
+        stream_locks[key] = [asyncio.Lock(), 0]
+    entry = stream_locks[key]
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            return await anyio.to_thread.run_sync(stream_action, websocket, room, *args)
+    finally:
+        entry[1] -= 1
+        if not entry[1]:
+            del stream_locks[key]
+
+
+@router.websocket("/coop/rooms/{room_id}/stream")
+async def room_stream(websocket: WebSocket, room_id: UUID):
+    if not enabled("COOP") or websocket.headers.get("origin") != ORIGIN:
+        await websocket.close(code=1008)
+        return
+    if websocket.query_params.get("protocol_version") != str(PROTOCOL):
+        await websocket.close(code=1002)
+        return
+    room = str(room_id)
+    user_id = None
+    generation = None
+    try:
+        with anyio.CancelScope(shield=True):
+            initial, user_id = await dispatch_stream(websocket, room)
+            generation = initial.pop("write_generation")
+        await websocket.accept()
+        await websocket.send_json(initial)
+        with watch_room(room) as changed:
+            await send_updates(websocket, room, generation, initial["revision"], changed)
+    except WebSocketDisconnect:
+        pass
+    except (HTTPException, SQLAlchemyError, Unavailable):
+        await websocket.close(code=1008)
+    finally:
+        if user_id and generation is not None:
+            try:
+                with anyio.CancelScope(shield=True):
+                    await dispatch_stream(websocket, room, generation, None, user_id)
+            except (HTTPException, SQLAlchemyError, Unavailable):
+                pass
+
+
+async def send_updates(websocket, room, generation, revision, changed):
+    loop = asyncio.get_running_loop()
+    read = asyncio.create_task(websocket.receive_text())
+    notified = asyncio.create_task(changed.wait())
+    refresh_at = loop.time()
+    session_check = refresh_at + SESSION_CHECK_SECONDS
+    try:
+        while True:
+            message = None
+            now = loop.time()
+            if notified.done() and refresh_at == float("inf"):
+                refresh_at = now + UPDATE_DELAY
+            next_update = min(refresh_at, session_check)
+            waiting = [read, notified] if not notified.done() else [read]
+            await asyncio.wait(waiting, timeout=max(0, next_update - now), return_when=asyncio.FIRST_COMPLETED)
+            if notified.done() and refresh_at == float("inf"):
+                refresh_at = loop.time() + UPDATE_DELAY
+            if read.done():
+                incoming = read.result()
+                if len(incoming.encode()) > MAX_MESSAGE:
+                    await websocket.close(code=1009)
+                    break
+                try:
+                    message = json.loads(incoming)
+                except (ValueError, RecursionError):
+                    message = {}
+                if not isinstance(message, dict):
+                    message = {}
+                read = asyncio.create_task(websocket.receive_text())
+            elif loop.time() < min(refresh_at, session_check):
+                continue
+
+            is_command = message is not None and message.get("type") == "command"
+            if not is_command:
+                changed.clear()
+                notified.cancel()
+                await asyncio.gather(notified, return_exceptions=True)
+                notified = asyncio.create_task(changed.wait())
+                refresh_at = float("inf")
+            session_check = loop.time() + SESSION_CHECK_SECONDS
+            try:
+                base_revision = -1 if message is not None and message.get("type") == "snapshot" else revision
+                receipt, view = await dispatch_stream(websocket, room, generation, message, None, base_revision)
+            except (SQLAlchemyError, Unavailable) as error:
+                if str(error) == "VERSION_MISMATCH":
+                    await websocket.close(code=1008, reason="VERSION_MISMATCH")
+                    break
+                if message is not None:
+                    kind = "battle.preview" if message.get("type") == "battle.preview" else "receipt"
+                    await websocket.send_json({
+                        "type": kind, "command_id": message.get("command_id"),
+                        "accepted": False, "request_id": message.get("request_id"),
+                        "revision": revision, "error": "TEMPORARILY_UNAVAILABLE",
+                    })
+                elif isinstance(error, Unavailable):
+                    await websocket.close(code=1013, reason="TEMPORARILY_UNAVAILABLE")
+                    break
+                continue
+            if receipt is not None:
+                await websocket.send_json(receipt)
+            if view is None or (receipt and receipt.get("error") == "SEAT_TAKEN_OVER"):
+                await websocket.close(code=1008, reason=(receipt or {}).get("error") or "ROOM_LEFT")
+                break
+            if base_revision == -1 or view["revision"] != revision:
+                await websocket.send_json(view)
+                revision = view["revision"]
+    finally:
+        for pending in (read, notified):
+            pending.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(read, notified, return_exceptions=True)

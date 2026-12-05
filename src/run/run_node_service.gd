@@ -192,8 +192,7 @@ func event_view(state: RunState, node: RunNodeState) -> Dictionary:
 				var eligible := _eligible_cards(state, effect)
 				if eligible.is_empty():
 					blocking.append({"code": "INVALID_TARGET", "message_key": "run.event.no_target"})
-				if effect.op == "upgrade_card" and effect.get("all_eligible", false):
-					eligible_card_ids.append_array(eligible)
+				eligible_card_ids.append_array(eligible)
 		options.append(
 			{
 				"option_id": option.option_id,

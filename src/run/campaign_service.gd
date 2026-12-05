@@ -3,6 +3,7 @@ extends RefCounted
 
 const DIRECTIONS := ["theory", "engineering", "competition", "practice"]
 const DESTINATIONS := ["job", "exam", "research", "abroad"]
+const COUNTED_SERVICE_OPTIONS := ["upgrade", "remove", "heal", "money", "progress"]
 const FIELDS := {"version": TYPE_INT, "exploration": TYPE_INT, "visited_types": TYPE_ARRAY,
 	"direction": TYPE_STRING, "direction_changed": TYPE_BOOL, "resume": TYPE_INT,
 	"thesis": TYPE_INT, "destination": TYPE_STRING, "pending": TYPE_DICTIONARY,
@@ -104,7 +105,7 @@ func completed(run: RunState, node: RunNodeState, rng: RandomSource) -> GameResu
 	var subtype: String = meta.subtype
 	var used := true
 	if node.kind == "rest" and subtype != "R":
-		used = run.campaign.history.any(func(record): return record.offer_id == node.node_id + "|service" and record.option_id in ["upgrade", "remove", "heal", "money", "progress"])
+		used = used_service(run, node)
 	var resume_node: bool = subtype in ["I", "K", "T", "LAB"] if CampaignProgression.enabled(run) else (subtype in ["I", "K", "T"] or meta.title in ["科研组会", "导师项目"])
 	if used and run.term == 3 and resume_node:
 		run.campaign.resume = mini(6, int(run.campaign.resume) + 1)
@@ -134,6 +135,11 @@ func completed(run: RunState, node: RunNodeState, rng: RandomSource) -> GameResu
 			var chosen := _sample(pool, 3, rng)
 			_set_pending(run, "relic", key, node.node_id, chosen)
 	return GameResult.success(true)
+
+static func used_service(run: RunState, node: RunNodeState) -> bool:
+	return run.coop_used_services.has(node.node_id) or run.campaign.history.any(
+		func(record): return record.offer_id == node.node_id + "|service" and record.option_id in COUNTED_SERVICE_OPTIONS
+	)
 
 static func relic_layers(run: RunState) -> Array:
 	if RelicPilot.expanded(run.manifest_id) and not run.campaign.get("legacy_relic_layers", false):

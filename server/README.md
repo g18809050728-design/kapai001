@@ -4,7 +4,7 @@ Windows 开发、当前 Linux 服务启动、数据库实查与管理员创建�
 
 当前服务器的 screen 后台运行、API 接管、更新及恢复步骤见 [screen 部署与长期运行指南](../docs/screen部署指南.md)。
 
-当前主程序为 `https://47.93.245.237/`，生产 API 由 `kapai-api-prod.service` 监听回环 18445，连接 `kapai_prod`。生产配置位于 `/etc/kapai001/prod-app.env` 与 `/etc/kapai001/prod-api.env`，工作目录是后端发布快照 `/opt/kapai-api/releases/20261128-record-resources-settings`。注册使用用户名和密码，管理员同样通过密码登录。邮件找回密码待配置 SMTP。[生产网关](../docs/plans/2026-11-21-production-accounts-release.md) · [当前发布与回滚](../docs/plans/2026-11-28-record-resources-settings.md#验证与发布)
+公网 `https://47.93.245.237/` 运行 `20261206-team-lobby`。账号 API `kapai-api-prod.service` 监听回环 18445，联机 API `kapai-api-coop-prod.service` 监听回环 18446。两者使用 `/opt/kapai-api/releases/20261206-team-lobby`，连接 `kapai_prod`。生产配置位于 `/etc/kapai001/prod-app.env` 与 `/etc/kapai001/prod-api.env`。注册和管理员登录使用密码，邮件找回密码待配置 SMTP。 [生产联机服务](deploy/kapai-api-coop-prod.service) · [当前发布与回滚](../artifacts/verification/team-lobby-20261206/README.md)
 
 本服务由 FastAPI、SQLAlchemy、PyMySQL 和 Alembic 组成。单人规则照常在 Godot 执行。MySQL 负责账号、会话、对局摘要、统计、云同步副本和玩家反馈。[实施计划](../docs/plans/2026-11-21-account-cloud-save-plan.md)
 
@@ -53,3 +53,11 @@ Web 构建通过 `KAPAI_BUILD_VERSION=版本 sh tools/export_web.sh <目录>` �
 正式库的迁移 SQL、恢复步骤和只读分析查询见 [数据库迁移与分析](../sql/README.md)。
 
 运行内测 API 集成测试时安装 `httpx`，将开发库应用凭据加载到环境，从项目根目录执行 `PYTHONPATH=server python server/tests/integration.py`。测试使用临时邮件目录和随机测试账号。
+
+## 合作模式隔离验证
+
+候选环境用 `KAPAI_COOP=1` 开放合作 API，用 `KAPAI_COOP_CREATE=1` 开放创建邀请房。联机服务的规则包包含当前正式内容，开发时可用 `KAPAI_COOP_PROJECT` 指向完成 Godot 导入的检出，用 `KAPAI_COOP_GODOT` 指向 4.7.2 的 Linux 引擎。关闭创建开关后，已有房间仍可恢复。
+
+`KAPAI_COOP_WORKERS` 控制每个 API 进程启动的规则进程上限，默认 1。不同房间可并行提交，同一房间继续按 MySQL 行锁和命令序号提交。房间以 ID 分配到规则进程。调整进程数后，访问原房时由数据库检查点和已确认命令恢复。每个活跃规则进程各加载一份正式内容，进程数须按预发布容量与资源实测选择。 [联机容量记录](../artifacts/verification/online-coop-g8-optimization/README.md)
+
+隔离 MySQL 执行 `alembic -c server/alembic.ini upgrade head`。当前联机迁移为 `0011_coop_lobby`。`PYTHONPATH=server python server/tests/coop_integration.py` 使用 `kapai_coop_verify` 独立测试库和候选环境配置。该测试创建真实登录账号，并核对会话握手、数据库命令、恢复、房间目录和密码权限。[联机实施计划](../docs/plans/2026-12-05-online-coop-implementation.md#7-阶段执行)

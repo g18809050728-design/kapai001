@@ -1,13 +1,33 @@
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
-from kapai import accounts, exports, feedback, maintenance, matches, saves, statistics
+from kapai import accounts, coop, exports, feedback, maintenance, matches, saves, statistics
+from kapai.coop_store import close_workers
 from kapai.db import one
-from kapai.runtime import ORIGIN, engine
+from kapai.runtime import ORIGIN, enabled, engine
 
-api = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_app):
+    stop = asyncio.Event()
+    task = asyncio.create_task(coop.run_timers(stop)) if enabled("COOP") else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            stop.set()
+            try:
+                await task
+            finally:
+                close_workers()
+
+
+api = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 @api.middleware("http")
@@ -34,6 +54,11 @@ async def database_unavailable(_request, _error):
     return JSONResponse({"detail": "database_unavailable"}, status_code=503)
 
 
+@api.exception_handler(coop.Unavailable)
+async def coop_unavailable(_request, error):
+    return JSONResponse({"detail": str(error)}, status_code=503)
+
+
 @api.get("/internal/live")
 def live():
     return {"status": "ok"}
@@ -48,12 +73,11 @@ def ready():
         if error.orig.args[0] != 1146:
             raise
         raise HTTPException(503, "database_not_migrated") from None
-    if row is None or row["version_num"] != "0009_match_details":
+    revisions = {"0011_coop_lobby"} if enabled("COOP") else {"0009_match_details", "0010_coop_rooms", "0011_coop_lobby"}
+    if row is None or row["version_num"] not in revisions:
         raise HTTPException(503, "database_not_migrated")
     return {"status": "ok", "migration": row["version_num"]}
 
 
-
-
-for module in (accounts, exports, feedback, maintenance, matches, saves, statistics):
+for module in (accounts, coop, exports, feedback, maintenance, matches, saves, statistics):
     api.include_router(module.router, prefix="/api/v1")

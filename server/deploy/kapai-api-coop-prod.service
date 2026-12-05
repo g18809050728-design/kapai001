@@ -1,0 +1,32 @@
+[Unit]
+Description=Kapai production cooperative game API
+After=kapai-mysql.service
+Wants=kapai-mysql.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/kapai-api/releases/20261206-team-lobby
+EnvironmentFile=/etc/kapai001/prod-app.env
+EnvironmentFile=/etc/kapai001/prod-api.env
+Environment=KAPAI_COOP=1 KAPAI_COOP_CREATE=1 KAPAI_COOP_WORKERS=1
+Environment=KAPAI_COOP_GODOT=/usr/local/bin/godot
+Environment=KAPAI_COOP_PROJECT=/opt/kapai-api/releases/20261206-team-lobby/rules
+Environment=XDG_DATA_HOME=/run/kapai-api-coop-prod XDG_CONFIG_HOME=/run/kapai-api-coop-prod
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=kapai-api-coop-prod
+ExecStart=/opt/kapai-api-venv/bin/uvicorn kapai.main:api --host 127.0.0.1 --port 18446 --proxy-headers --forwarded-allow-ips=127.0.0.1 --ws websockets --ws-max-size 4194304 --timeout-graceful-shutdown 8 --no-access-log
+Restart=on-failure
+TimeoutStopSec=20s
+CPUWeight=30
+CPUQuota=100%
+MemoryHigh=320M
+MemoryMax=480M
+OOMScoreAdjust=300
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

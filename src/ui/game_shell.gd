@@ -9,8 +9,10 @@ signal web_guest_logout_requested
 signal web_play_requested(developer_tools: bool)
 signal web_section_requested(section: String)
 signal web_records_requested(token: String, offset: int, match_id: String)
+signal web_coop_request(operation: String, value: Variant)
 
 const RecordsPage = preload("res://src/ui/records_page.gd")
+const CoopPage = preload("res://src/ui/coop_page.gd")
 const BattleDamagePopup = preload("res://src/ui/battle/battle_damage_popup_layer.gd")
 const DEVELOPER_TOOL_ACTIONS := ["ui.test_room", "ui.text_editor"]
 const WEB_PLAY_ACTIONS := ["ui.new_run", "ui.start_run", "ui.retry", "ui.continue", "ui.start_battle", "ui.resume_battle", "ui.test_room", "ui.text_editor"]
@@ -20,6 +22,7 @@ const LOCKED_WEB_ACTIONS := ["ui.web_account", "ui.web_register", "ui.web_guest"
 var session: GameSession
 var web_team_tools_available := true
 var web_privacy_available := false
+var web_coop_features: Dictionary = {}
 var web_account_state := ""
 var web_registration_available := false
 var web_account_name := ""
@@ -182,6 +185,10 @@ func refresh() -> void:
 	web_menu_visible.emit(screen in ["menu", "settings", "records"])
 	var data: Dictionary = {}
 	match screen:
+		"coop":
+			data.coop_create = web_coop_features.get("create", false)
+			data.coop_lobby = web_coop_features.get("lobby", false)
+			data.presentation = session.get_presentation_settings()
 		"menu":
 			if web_account_state in PLAYABLE_ACCOUNT_STATES:
 				data = _storage_view()
@@ -192,6 +199,7 @@ func refresh() -> void:
 			data.account_name = web_account_name
 			data.account_message = web_account_message
 			data.registration_available = web_registration_available
+			data.coop_available = web_coop_features.get("available", false)
 		"records":
 			data.records = []
 			data.account_state = web_account_state
@@ -308,6 +316,10 @@ func refresh() -> void:
 			var records_page := RecordsPage.new()
 			records_page.history_requested.connect(func(token, offset, id): web_records_requested.emit(token, offset, id))
 			page = records_page
+		elif screen == "coop":
+			var coop_page := CoopPage.new()
+			coop_page.transport_requested.connect(_coop_request)
+			page = coop_page
 		elif screen == "text_editor":
 			page = UiTextEditorPage.new()
 			if not _text_editor_state.is_empty():
@@ -479,6 +491,19 @@ func set_web_account_state(state: String, registration: bool, nickname: String, 
 		if _ui_screen != "settings":
 			_ui_screen = "menu"
 	refresh()
+
+
+func receive_coop(response: Dictionary) -> void:
+	if page is CoopPage and _ui_screen == "coop":
+		page.receive(response)
+
+
+func _coop_request(operation: String, value: Variant) -> void:
+	if operation == "close":
+		web_coop_request.emit(operation, value)
+		show_screen("menu")
+	elif web_account_state == "ready" and web_coop_features.get("available", false):
+		web_coop_request.emit(operation, value)
 
 
 func _developer_tools_allowed() -> bool:
@@ -1352,6 +1377,11 @@ func _navigate(type: String, payload: Dictionary) -> void:
 			_save_test_file("snapshot")
 		return
 	match type:
+		"ui.coop":
+			if web_account_state == "ready" and web_coop_features.get("available", false):
+				show_screen("coop")
+				web_coop_request.emit("lobby" if web_coop_features.get("lobby", false) else "list", "")
+			return
 		"ui.records":
 			_ui_screen = "records"
 		"ui.records_back":

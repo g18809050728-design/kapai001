@@ -10,7 +10,7 @@ func _ready() -> void:
 	resized.connect(queue_redraw)
 
 func _draw() -> void:
-	var key := str({"menu":"BG_home","setup":"BG_campus","shop":"BG_shop","event":"BG_dorm","rest":"BG_dorm","campaign":"BG_study","reward":"BG_success","summary":"BG_success","map":"BG_campus","settings":"BG_study"}.get(room,"BG_campus"))
+	var key := str({"menu":"BG_home","setup":"BG_campus","shop":"BG_shop","event":"BG_dorm","rest":"BG_dorm","campaign":"BG_study","reward":"BG_success","summary":"BG_success","map":"BG_campus","settings":"BG_study","battle":"BG_classroom"}.get(room,"BG_campus"))
 	var art := story_background if story_background != null else UiStyle.texture(key)
 	if art != null:
 		var source := Rect2(Vector2.ZERO,art.get_size())

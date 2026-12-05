@@ -43,7 +43,7 @@ func transactions() -> TransactionResolver:
 	return _transaction_resolver
 
 
-func create(request: Variant, profile: Variant = {}) -> GameResult:
+func create(request: Variant, profile: Variant = {}, allocated_run_id: String = "", annual_maps: Dictionary = {}) -> GameResult:
 	if _catalog == null or _catalog.get_info() == null:
 		return _error(GameConstants.ERROR_CONTENT_INVALID, "run.catalog.missing")
 	var seed: Variant = _read(request, "seed", null)
@@ -74,7 +74,9 @@ func create(request: Variant, profile: Variant = {}) -> GameResult:
 		RunState
 		. new(
 			{
-				"run_id": "run_%s" % Crypto.new().generate_random_bytes(12).hex_encode(),
+				"run_id": allocated_run_id if not allocated_run_id.is_empty() else (
+					"run_%s" % Crypto.new().generate_random_bytes(12).hex_encode()
+				),
 				"character_id": character_id,
 				"ruleset_id": info.ruleset_id,
 				"difficulty": difficulty,
@@ -93,7 +95,7 @@ func create(request: Variant, profile: Variant = {}) -> GameResult:
 	for definition_id in starter:
 		_transaction_resolver.add_card(run, str(definition_id), "starter")
 	if CampaignService.enabled(run):
-		var initialized := CampaignProgression.initialize(run, seed)
+		var initialized := CampaignProgression.initialize(run, seed, annual_maps)
 		if not initialized.ok:
 			return initialized
 	else:

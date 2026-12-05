@@ -74,9 +74,19 @@ func _is_manifest_allowed(manifest_id: String) -> bool:
 	return manifest_id == RelicPilot.MANIFEST if _relic_pilot else PRODUCTION_MANIFESTS.has(manifest_id)
 
 
+static func load_production_content(manifest_id: String = NEW_RUN_MANIFEST) -> GameResult:
+	if not MANIFEST_ROOTS.has(manifest_id):
+		return GameResult.failure(ApiError.new(GameConstants.ERROR_VERSION_MISMATCH, "error.run.manifest"))
+	var catalog := ContentDB.new(str(MANIFEST_ROOTS[manifest_id]))
+	var loaded := catalog.load(manifest_id)
+	return GameResult.success(catalog) if loaded.ok else loaded
+
+
 func _load_catalog(manifest_id: String, legacy_relic_pool: bool = false) -> GameResult:
 	if not _is_manifest_allowed(manifest_id):
 		return _failure(GameConstants.ERROR_VERSION_MISMATCH, "error.run.manifest")
+	if not legacy_relic_pool and not _catalog_factory.is_valid():
+		return load_production_content(manifest_id)
 	var candidate: ContentDB = (
 		_catalog_factory.call()
 		if _catalog_factory.is_valid()
@@ -669,10 +679,10 @@ func get_text_library() -> GameResult:
 func get_setup_options() -> GameResult:
 	var options := SetupOptions.new()
 	var manifest_id := RelicPilot.MANIFEST if _relic_pilot else NEW_RUN_MANIFEST
-	var catalog := ContentDB.new(str(MANIFEST_ROOTS[manifest_id]))
-	var loaded := catalog.load(manifest_id)
+	var loaded := load_production_content(manifest_id)
 	if not loaded.ok:
 		return loaded
+	var catalog: ContentDB = loaded.data
 	var info := catalog.get_info()
 	var view_service := RunService.new(catalog)
 	var rules: Dictionary = catalog.get_definition("ruleset", str(info.enabled.ruleset[0])).data

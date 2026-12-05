@@ -11,17 +11,17 @@ static func enabled(run: RunState) -> bool:
 	return CampaignService.enabled(run) and int(run.campaign.get("version", 1)) == 2
 
 
-static func initialize(run: RunState, seed: String) -> GameResult:
+static func initialize(run: RunState, seed: String, annual_maps: Dictionary = {}) -> GameResult:
 	run.campaign = CampaignService.initial()
 	if RelicPilot.expanded(run.manifest_id):
 		run.campaign["rx_uses"] = {}
 	if RunRelicRoster.enabled(run):
 		RunRelicRoster.initialize(run)
 	run.campaign.merge({"version": 2, "root_seed": seed, "map_version": MAP_VERSION, "years": [], "summaries": []}, true)
-	return ensure_year(run)
+	return ensure_year(run, annual_maps)
 
 
-static func ensure_year(run: RunState) -> GameResult:
+static func ensure_year(run: RunState, annual_maps: Dictionary = {}) -> GameResult:
 	if not enabled(run):
 		return GameResult.success(true)
 	if run.campaign.years.size() >= run.term:
@@ -35,11 +35,15 @@ static func ensure_year(run: RunState) -> GameResult:
 		return _error("run.map.unsupported_version")
 	var profile := _profile(run.campaign, run.term)
 	var seed := _year_seed(run.campaign.root_seed, run.term, profile, version)
-	var generator: GDScript = load("res://src/run/annual_map_generator.gd")
-	var map: Dictionary = generator.generate(run.term, seed, profile, version)
-	var issues: Array[String] = generator.validate(map)
-	if not issues.is_empty():
-		return GameResult.failure(ApiError.new(GameConstants.ERROR_CONTENT_INVALID, "run.map.generation_invalid", {"issues": issues}))
+	# The derived seed includes the year, map version and normalized input profile.
+	if not annual_maps.has(seed):
+		var generator: GDScript = load("res://src/run/annual_map_generator.gd")
+		var generated: Dictionary = generator.generate(run.term, seed, profile, version)
+		var issues: Array[String] = generator.validate(generated)
+		if not issues.is_empty():
+			return GameResult.failure(ApiError.new(GameConstants.ERROR_CONTENT_INVALID, "run.map.generation_invalid", {"issues": issues}))
+		annual_maps[seed] = generated
+	var map: Dictionary = annual_maps[seed]
 	run.campaign.years.append(map.duplicate(true))
 	run.nodes.append_array(_nodes(map, run.run_id))
 	return GameResult.success(true)
@@ -58,8 +62,7 @@ static func _summarize(run: RunState, year: int) -> Dictionary:
 			continue
 		var subtype := str(metadata(run, node.node_id).get("subtype", ""))
 		if node.kind == "rest" and subtype != "R":
-			var used: bool = run.campaign.history.any(func(record): return record.offer_id == node.node_id + "|service" and record.option_id in ["upgrade", "remove", "heal", "money", "progress"])
-			if not used:
+			if not CampaignService.used_service(run, node):
 				continue
 		var counter := str({"LAB": "research", "T": "research", "ST": "research", "K": "competition", "I": "internship", "C": "community"}.get(subtype, ""))
 		if not counter.is_empty():

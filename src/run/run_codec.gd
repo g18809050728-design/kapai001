@@ -127,7 +127,7 @@ static func encode(state: RunState) -> GameResult:
 	return GameResult.success(data) if issues.is_empty() else corrupt(issues)
 
 
-static func decode(data: Dictionary, catalog: ContentDB) -> GameResult:
+static func decode(data: Dictionary, catalog: ContentDB, coop_used_services: Dictionary = {}) -> GameResult:
 	var record: Dictionary = normalize_numbers(data)
 	var issues := _validate_structure(record)
 	if not issues.is_empty():
@@ -199,6 +199,7 @@ static func decode(data: Dictionary, catalog: ContentDB) -> GameResult:
 	if not issues.is_empty():
 		return corrupt(issues)
 	var state := RunState.new(record)
+	state.coop_used_services = coop_used_services.duplicate()
 	for node in state.nodes:
 		if node.context.has("event"):
 			node.context.event = EventState.create(node.context.event)

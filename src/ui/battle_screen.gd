@@ -2132,7 +2132,8 @@ func _render_selection() -> void:
 	# deterministic too: the next motion frame will rebuild hover if needed.
 	# A closed deck panel returns focus to its opener, which must not outrank
 	# the card just selected when the player presses I.
-	var focused := get_viewport().gui_get_focus_owner()
+	var viewport := get_viewport()
+	var focused := viewport.gui_get_focus_owner() if viewport != null else null
 	if focused is BattlePileButton:
 		focused.release_focus()
 	_hover_target = {}

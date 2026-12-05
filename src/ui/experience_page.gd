@@ -406,6 +406,8 @@ func _render_menu() -> void:
 			if resume.tooltip_text.is_empty():
 				resume.tooltip_text = "还没有可以继续的冒险。"
 		add_button(primary_actions,"menu:new","新的四年",_ui("new_run"))
+		if account_state == "ready" and view.get("coop_available", false):
+			add_button(primary_actions, "menu:coop", "联机游戏", _ui("coop"))
 		add_button(options,"menu:compendium","图鉴",_ui("compendium"))
 		add_button(options,"menu:tutorial","新手教程",_ui("tutorial"))
 		add_button(options,"menu:records","游戏记录",_ui("records"))
@@ -425,7 +427,7 @@ func _render_menu() -> void:
 	add_button(options,"menu:settings","设置与存档",_ui("settings"))
 	if not UiStyle.web_touch:
 		add_button(options,"menu:quit","退出游戏",_ui("quit"))
-	for uid in ["menu:continue","menu:new","menu:compendium","menu:tutorial","menu:records","menu:feedback","menu:feedback_admin","menu:admin","menu:text_editor","menu:test","menu:settings","menu:account","menu:register","menu:guest","menu:quit"]:
+	for uid in ["menu:continue","menu:new","menu:coop","menu:compendium","menu:tutorial","menu:records","menu:feedback","menu:feedback_admin","menu:admin","menu:text_editor","menu:test","menu:settings","menu:account","menu:register","menu:guest","menu:quit"]:
 		if not _buttons.has(uid):
 			continue
 		var option: Button = _buttons[uid]

@@ -26,6 +26,9 @@ var next_creation_order: int
 var next_instance_seq: int
 var source_registry: Dictionary
 var v3: Dictionary
+# Transient team scope for the seat projected into the shared rule operators.
+var other_living_players := 0
+var defer_outcome_check := false
 
 
 func _init(values: Dictionary = {}) -> void:
@@ -67,7 +70,10 @@ func _init(values: Dictionary = {}) -> void:
 
 
 func copy() -> BattleState:
-	return BattleState.new(to_dictionary())
+	var state := BattleState.new(to_dictionary())
+	state.other_living_players = other_living_players
+	state.defer_outcome_check = defer_outcome_check
+	return state
 
 
 func validate(unit_slots: int = 2147483647) -> Array[String]:

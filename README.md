@@ -87,6 +87,9 @@
 | [程序启动指南](docs/程序启动指南.md) | Windows 开发、Linux 正式服务启动、MySQL 连接实查及管理员创建与登录 |
 | [screen 部署与长期运行指南](docs/screen部署指南.md) | 当前服务器现状、screen 后台运行与重连、API 可选接管、更新、备份和恢复 systemd |
 | [账号、MySQL 与云存档实施计划](docs/plans/2026-11-21-account-cloud-save-plan.md) | 当前版已发布为公网主程序，见[发布记录](docs/plans/2026-11-21-production-accounts-release.md)及[账号服务部署说明](server/README.md) |
+| [2–4 人联机游戏实施计划](docs/plans/2026-12-05-online-coop-implementation.md) | 公网登录后可在「联机游戏」的组队大厅加入公开房，也可用邀请码加入私密房。房主可设置房间密码。80 连接容量和完整浏览器通关仍待验收。 |
+| [多人合作玩法契约](docs/多人合作玩法契约.md) · [联机接口与数据规范](docs/多人联机接口与数据规范.md) | 多人规则、命令、数据归属和恢复约定 |
+| [在线合作可行性评估](docs/plans/2026-12-05-online-coop-feasibility.md) | 系统复用、联机改造与单人规则基线 |
 | [整体表现重制需求 v7](动作或者图片描述/整体表现重制需求_20261113.md) / [ui-plan阅读入口](ui-plan/README.md) | 唯一维护UIR-001～067；当前创建/操作追加见§9.2，人物仍暂停。旧01～05方案先按历史适用范围阅读 |
 | [上一轮表现原型实现与证据](docs/UI表现重制实现记录_20261113.md) | UIR-001～048对应的卡框、事件、地图/房间及战斗实体原型，含完整UI/规则回归、376有效面检查、60正常命令双闭环；不代表新方向和正式分层动画已验收 |
 | [测试房间功能设计](docs/测试房间功能设计.md) | 统一文档（设计定稿 v1.0）：开始界面直接进入、随时更改一切的完整沙盒，含冻结接口/DTO、容量与单步、覆盖层 schema、G7 级界面、检查点/重放与 TR-AC；首版战斗沙盒已实施，剩余能力见实现记录 |
@@ -203,3 +206,14 @@ python tools/verify_four_year_docs.py
 旧 `verify_g0.py` 固定核验 v1 历史来源，不能证明新版 G0 通过。受控四年路线和自动页面检查也不替代真人通关、平衡、最终资源签收或发布打包。
 
 
+
+### 合作模式无头复现
+
+导入工程后运行以下命令。使用独立的 `XDG_DATA_HOME` 存放测试运行数据。验收日志保存于 `artifacts/verification/<run-id>/`。
+
+```sh
+python3 tests/coop/test_authority.py -v
+godot --headless --path . --script tests/coop/test_production_content.gd
+godot --headless --path . --script tests/coop/test_battle.gd
+godot --headless --path . --script tests/coop/test_run.gd
+```
