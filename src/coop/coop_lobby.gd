@@ -62,7 +62,9 @@ func attach(account_id: String, now: int) -> Dictionary:
 		_seats[seat_no].online = true
 		_sync_presence(now)
 		_revision += 1
-	return {"accepted": true, "generation": _generation, "snapshot": snapshot(account_id)}
+	# Attach receipts are persisted verbatim in the journal. Presentation additions
+	# belong to the live snapshot rather than to the replayable receipt.
+	return {"accepted": true, "generation": _generation, "snapshot": snapshot(account_id, -1, false)}
 
 
 func detach(account_id: String, generation: int, now: int) -> Dictionary:
@@ -115,7 +117,7 @@ func submit(
 				var accepted := {
 					"fingerprint": fingerprint, "response": response.duplicate(true),
 				}
-				if command.action == "lobby.leave":
+				if command.action in ["lobby.leave", "lobby.close"]:
 					accepted.merge({"generation": generation, "command_id": command_id})
 					_leave_receipts[account_id] = accepted
 					_receipts.erase(account_id)
@@ -167,6 +169,8 @@ func _apply_command(seat_no: int, command: Dictionary, now: int, start: Dictiona
 				_host = 0 if _seats.is_empty() else _seats.keys().min()
 			_revision += 1
 			return {"accepted": true, "revision": _revision}
+		"lobby.remove_offline", "lobby.close":
+			return _manage_lobby(seat_no, command)
 		"lobby.start":
 			if not payload.is_empty():
 				return CoopProtocol.failure("INVALID_COMMAND", _revision)
@@ -183,6 +187,30 @@ func _apply_command(seat_no: int, command: Dictionary, now: int, start: Dictiona
 	return {"accepted": true, "revision": _revision}
 
 
+func _manage_lobby(seat_no: int, command: Dictionary) -> Dictionary:
+	if seat_no != _host:
+		return CoopProtocol.failure("HOST_REQUIRED", _revision)
+	if command.action == "lobby.close":
+		if not command.payload.is_empty():
+			return CoopProtocol.failure("INVALID_COMMAND", _revision)
+		_seats.clear()
+		_receipts.clear()
+		_leave_receipts.clear()
+		_host = 0
+	else:
+		var target: Variant = command.payload.get("seat_no")
+		if command.payload.size() != 1 or not target is int or target == seat_no or not _seats.has(target):
+			return CoopProtocol.failure("INVALID_TARGET", _revision)
+		if command.expected_revision != _revision:
+			return CoopProtocol.failure("STALE_REVISION", _revision)
+		if _seats[target].online:
+			return CoopProtocol.failure("PLAYER_ONLINE", _revision)
+		_receipts.erase(_seats[target].account_id)
+		_seats.erase(target)
+	_revision += 1
+	return {"accepted": true, "revision": _revision}
+
+
 func _start(allocation: Dictionary, now: int) -> Dictionary:
 	var roster: Array[int] = []
 	roster.assign(_seats.keys())
@@ -190,7 +218,7 @@ func _start(allocation: Dictionary, now: int) -> Dictionary:
 	var characters: Array[String] = []
 	for seat_no in roster:
 		characters.append(_seats[seat_no].character_id)
-	var started := CoopRun.start(_catalog, allocation.match_id, allocation.seed, characters, roster)
+	var started := CoopRun.start(_catalog, allocation.match_id, allocation.seed, characters, roster, allocation.get("random_targets") == true)
 	if not started.ok:
 		return CoopProtocol.failure(str(started.error.code), _revision)
 	_match = started.data
@@ -217,6 +245,8 @@ func _apply_match_command(seat_no: int, command: Dictionary, now: int) -> Dictio
 		)
 	):
 		return CoopProtocol.failure("STALE_REVISION", _revision)
+	if command.action in ["room.suspend_offline", "room.abandon"]:
+		return _manage_match(seat_no, command.action, command.payload, now)
 	if not _pause_reason.is_empty():
 		if command.action != "room.resume" or not command.payload.is_empty():
 			return CoopProtocol.failure("ROOM_SUSPENDED", _revision)
@@ -260,6 +290,31 @@ func _apply_match_command(seat_no: int, command: Dictionary, now: int) -> Dictio
 			_seats[number].seat_revision = 0
 	else:
 		seat.seat_revision += 1
+	return {"accepted": true, "revision": _revision}
+
+
+func _manage_match(seat_no: int, action: String, payload: Dictionary, now: int) -> Dictionary:
+	if seat_no != _host:
+		return CoopProtocol.failure("HOST_REQUIRED", _revision)
+	if not payload.is_empty() or _match.phase == "settled":
+		return CoopProtocol.failure("INVALID_COMMAND", _revision)
+	if action == "room.abandon":
+		_match = _match.abandon("coop_host_abandoned")
+		_resume(now)
+		_match.deadline_at = 0
+		for number in _roster:
+			_seats[number].seat_revision = 0
+	else:
+		if _pause_reason == "manual" or not _seats.values().any(func(seat): return not seat.online):
+			return CoopProtocol.failure("OFFLINE_REQUIRED", _revision)
+		if _pause_reason.is_empty():
+			_pause("manual", now)
+		else:
+			# The automatic pause has already frozen the deadline.
+			_pause_reason = "manual"
+			_suspended_at = now
+		_seats[seat_no].seat_revision += 1
+	_revision += 1
 	return {"accepted": true, "revision": _revision}
 
 
@@ -356,7 +411,7 @@ func tick(now: int) -> Dictionary:
 	return {"accepted": true, "revision": _revision}
 
 
-func snapshot(account_id: String, base_revision: int = -1) -> Dictionary:
+func snapshot(account_id: String, base_revision: int = -1, live: bool = true) -> Dictionary:
 	var seat_no := _seat_for(account_id)
 	if seat_no == 0:
 		return CoopProtocol.failure("NOT_ROOM_MEMBER", _revision)
@@ -376,6 +431,13 @@ func snapshot(account_id: String, base_revision: int = -1) -> Dictionary:
 		"seat_no": seat_no, "host_seat_no": _host, "seats": seats,
 		"start_blocked": _start_blocked(seat_no), "character_ids": _character_ids.duplicate(),
 	}
+	if _match == null and live:
+		var passives := {}
+		for id: String in _character_ids:
+			var character := _catalog.get_definition("character", id)
+			if character.ok:
+				passives[id] = str(character.data.get("passive", {}).get("id", ""))
+		view["character_passives"] = passives
 	if _match != null:
 		view.merge({
 			"match_id": _match.match_id, "phase_id": _match.phase_id,
@@ -386,7 +448,9 @@ func snapshot(account_id: String, base_revision: int = -1) -> Dictionary:
 			view["pause_reason"] = _pause_reason
 			view["remaining_ms"] = _remaining_ms
 		view["suspend_confirmed_seats"] = _suspend_votes.keys()
-		view.merge(_match.view(_roster.find(seat_no) + 1))
+		view.merge(_match.view(_roster.find(seat_no) + 1, live))
+		if live and not _pause_reason.is_empty():
+			view["resume_blocked"] = _needs_battle_players()
 	if base_revision == _revision - 1 and base_revision >= 0:
 		view["base_revision"] = base_revision
 		view.type = "room_update"

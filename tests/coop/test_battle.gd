@@ -20,6 +20,7 @@ func _test() -> void:
 	_test_two_seats()
 	_test_choices()
 	_test_retirement()
+	_test_random_targets()
 	_test_area_pressure()
 	_test_roles_and_bosses()
 	_test_replay()
@@ -103,6 +104,29 @@ func _test_retirement() -> void:
 		battle = _submit(battle, 2, _play(battle.view(2).personal.hand[0].card_id, [work.task_id]))
 	_check(battle.view(2).outcome.get("result") == "won", "survivor clears shared tasks")
 	_check(battle.result_for_seat(1).remaining_vitality == 1, "retired player returns at one vitality on victory")
+
+
+func _test_random_targets() -> void:
+	var roles := ["P01", "P02", "P03", "P04"]
+	var cards := ["R3-C-01", "R3-C-01", "R3-C-01", "R3-C-01"]
+	for count in range(2, 5):
+		var recipients := {}
+		for seed in range(8):
+			var battle := _open("N01", roles.slice(0, count), cards.slice(0, count), [], str(seed))
+			if battle == null:
+				return
+			var task: Dictionary = battle.view(1).tasks[0]
+			var seat := int(task.target_seat_no)
+			recipients[seat] = true
+			var before := battle._rng_state.duplicate(true)
+			var events: Array[RuleEvent] = []
+			battle._refresh_targets(events)
+			_check(events.is_empty() and before == battle._rng_state, "a live target stays locked without a reroll")
+			battle._seats[seat - 1].player.vitality = 0
+			battle._refresh_targets(events)
+			var next := int(battle.view(1).tasks[0].target_seat_no)
+			_check(next != seat and next >= 1 and next <= count, "a retired target is replaced by a living seat")
+		_check(recipients.size() > 1, "seeded random targeting reaches different players with %d seats" % count)
 
 
 func _test_area_pressure() -> void:
@@ -190,7 +214,7 @@ func _test_replay() -> void:
 	_check(left._shared == right._shared and left._seats == right._seats and left._rng_state == right._rng_state, "same inputs reproduce shared board, both seats and all four RNG streams")
 
 
-func _open(encounter: String, roles: Array, card_ids: Array, vitality: Array = []) -> CoopBattle:
+func _open(encounter: String, roles: Array, card_ids: Array, vitality: Array = [], seed: String = "42") -> CoopBattle:
 	var inputs: Array[Dictionary] = []
 	for i in roles.size():
 		var cards: Array[Dictionary] = []
@@ -199,9 +223,9 @@ func _open(encounter: String, roles: Array, card_ids: Array, vitality: Array = [
 		inputs.append({
 			"battle_id": "coop_fixture", "encounter_id": encounter, "character_id": roles[i],
 			"vitality": 72 if vitality.is_empty() else vitality[i], "max_vitality": 72,
-			"cards": cards, "relics": [], "rng_state": RandomSource.new("42").export_state().to_dictionary(),
+			"cards": cards, "relics": [], "rng_state": RandomSource.new(seed).export_state().to_dictionary(),
 		})
-	_command_trace.append({"encounter": encounter, "roles": roles, "seed": "42", "vitality": vitality, "card_ids": card_ids})
+	_command_trace.append({"encounter": encounter, "roles": roles, "seed": seed, "vitality": vitality, "card_ids": card_ids})
 	var result := CoopBattle.begin(_catalog, inputs)
 	_check(result.ok, "begin %s with %d seats%s" % [encounter, roles.size(), "" if result.ok else JSON.stringify(result.error.to_dictionary())])
 	return result.data.battle if result.ok else null

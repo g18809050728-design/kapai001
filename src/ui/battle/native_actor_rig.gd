@@ -370,9 +370,7 @@ func fit(bounds: Vector2) -> void:
 
 
 func fit_visible_art(bounds: Vector2) -> void:
-	if not _rest_art_bounds.has_area():
-		_rest_art_bounds = _measure_rest_art()
-	var art := _rest_art_bounds
+	var art := rest_art_bounds()
 	if not art.has_area() or bounds.x <= 8 or bounds.y <= 8:
 		fit(bounds)
 		return
@@ -385,6 +383,12 @@ func fit_visible_art(bounds: Vector2) -> void:
 	var factor := minf((bounds.x - 6) * .93 / art.size.x, (bounds.y - 6) * .94 / usable_height)
 	scale = Vector2.ONE * factor
 	position = Vector2(bounds.x * .5 - art.get_center().x * factor, bounds.y - 4 - art_bottom * factor)
+
+
+func rest_art_bounds() -> Rect2:
+	if not _rest_art_bounds.has_area():
+		_rest_art_bounds = _measure_rest_art()
+	return _rest_art_bounds
 
 
 func _measure_rest_art() -> Rect2:

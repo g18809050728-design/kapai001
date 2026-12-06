@@ -12,6 +12,8 @@ var _commands: Array[Dictionary] = []
 var _checks := 0
 var _now := 5000
 var _hold_receipt := false
+var _hold_previews := false
+var _held_previews: Array[Dictionary] = []
 var _room_request: Dictionary = {}
 
 
@@ -25,16 +27,22 @@ func _verify() -> void:
 		quit(1)
 		return
 	_room = CoopLobby.new(ROOM, loaded.data)
+	var args := OS.get_cmdline_user_args()
+	var seat_count := 2 if "--duo" in args else (3 if "--trio" in args else 4)
 	root.size = Vector2i(800, 450) if "--phone" in OS.get_cmdline_user_args() else Vector2i(1280, 800)
 	UiStyle.web_touch = "--phone" in OS.get_cmdline_user_args()
 	UiStyle.text_scale = float(OS.get_environment("KAPAI_TEST_TEXT_SCALE")) if OS.has_environment("KAPAI_TEST_TEXT_SCALE") else 1.0
 	_page = CoopPage.new()
 	_page.theme = UiStyle.make_theme()
+	if "--compact-phone" in args:
+		root.size = Vector2i(568, 320)
+	elif "--short-phone" in args:
+		root.size = Vector2i(800, 365)
 	root.add_child(_page)
 	_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_page.transport_requested.connect(_transport)
 	await _test_directory()
-	_page.render({"coop_create": true, "presentation": {"animation_speed": 0}})
+	_page.render({"coop_create": true, "presentation": {"animation_speed": 1 if "--motion" in args else 0}})
 	_page.receive({"type": "rooms", "data": [{"room_id": ROOM, "state": "running", "seat_no": 2,
 		"updated_at": "2026-12-05T15:30:00"}]})
 	_check(_page._buttons.has("coop:create"), "creation is available behind its feature flag")
@@ -47,12 +55,28 @@ func _verify() -> void:
 	_check_target("coop:create")
 	_check_target("coop:join")
 	_check_body_target_visible("coop:room:" + ROOM)
-	for index in 4:
+	for index in seat_count:
 		var account := str(index + 1)
 		_room.join(account, CHARACTERS[index])
 		_generation[account] = _room.attach(account, _now).generation
 	_page.receive({"type": "opening", "data": {"room_id": ROOM, "invite_code": "readonly_invite_code"}})
 	_snapshot()
+	var last_account := str(seat_count)
+	var removal := "coop:remove:%d" % seat_count
+	_room.detach(last_account, _generation[last_account], _now)
+	_snapshot()
+	_check(_page.press("coop:manage") and _page._buttons.has(removal), "host can manage an offline lobby seat")
+	await _capture("manage")
+	_check_target("coop:close_room")
+	var commands_before := _commands.size()
+	_check(_page.press(removal), "removal opens confirmation")
+	_page._management_confirm.canceled.emit()
+	await process_frame
+	_check(_commands.size() == commands_before and _room.snapshot("1").seats.size() == seat_count, "cancel keeps the original seat")
+	_generation[last_account] = _room.attach(last_account, _now).generation
+	_snapshot()
+	_check(not _page._buttons.has(removal), "reconnected seat is no longer removable")
+	_check(_page.press("coop:manage:back"), "room management returns to the lobby")
 	_hold_receipt = true
 	_check(_page.press("coop:character:P01"), "first action enters the pending state")
 	_snapshot()
@@ -61,7 +85,7 @@ func _verify() -> void:
 	_page.receive({"type": "receipt", "data": {"accepted": false, "error": "TEMPORARILY_UNAVAILABLE"}})
 	_check(_page.press("coop:character:P01") and _room.snapshot("1").seats[0].character_id == "P01", "character selected from lobby UI")
 	_check(_page.press("coop:ready") and _room.snapshot("1").seats[0].ready, "ready sent through UI")
-	for index in range(1, 4):
+	for index in range(1, seat_count):
 		var account := str(index + 1)
 		_submit(account, "lobby.set_character", {"character_id": CHARACTERS[index]})
 		_submit(account, "lobby.set_ready", {"ready": true})
@@ -70,14 +94,24 @@ func _verify() -> void:
 	_check_target("coop:start")
 	_check_target("coop:ready")
 	_check_body_target_visible("coop:character:P01")
-	_check(_page.press("coop:start") and _room.snapshot("1").phase == "route_vote", "host starts with four ready seats")
+	if UiStyle.web_touch:
+		_check(_page.press("coop:character:detail") and is_instance_valid(_page._management_confirm),
+			"the selected character opens its actual passive on mobile")
+		_page._management_confirm.canceled.emit()
+		await process_frame
+	_check(_page.press("coop:start") and _room.snapshot("1").phase == "route_vote", "host starts with all seats ready")
 	var id: String = _room.snapshot("1").reachable_node_ids[0]
 	await _capture("route")
 	_check(_page.press("coop:node:" + id), "route stamp can be selected")
 	_check(_page.press("coop:vote") and _room.snapshot("1").vote == id, "route vote submitted")
 	_check(not _page.press("coop:vote"), "current vote cannot be duplicated by UI")
-	for index in range(2, 5):
+	for index in range(2, seat_count + 1):
 		_submit(str(index), "route.vote", {"node_id": id})
+	_add_battle_statuses()
+	if "--compact-phone" in OS.get_cmdline_user_args():
+		root.size = Vector2i(568, 320)
+	elif "--short-phone" in OS.get_cmdline_user_args():
+		root.size = Vector2i(800, 365)
 	_snapshot()
 	await _capture("battle")
 	var state := _room.snapshot("1")
@@ -85,6 +119,29 @@ func _verify() -> void:
 	if is_instance_valid(_page._battle):
 		var hand := _page._battle._hand_scroll as ScrollContainer
 		_check(is_instance_valid(hand) and hand.get_global_rect().end.y <= root.size.y, "hand stays within the first screen")
+		_check_target("coop:battle:end")
+		_check_target("coop:battle:hand:2")
+		_check_target("coop:deck")
+		_check_stage(state.battle)
+		_check(_page.press("coop:deck") and is_instance_valid(_page._reference), "the deck opens from the control group beside end turn")
+		_check(_page._reference._cards.size() == state.personal.cards.size(), "deck shows the complete permanent card collection")
+		_page._reference.close()
+		await process_frame
+		for task: Dictionary in state.battle.tasks:
+			_check_target("coop:battle:target:" + str(task.task_id))
+		var before := _commands.size()
+		var enemy_id := str(state.battle.tasks[0].task_id)
+		var buff_id := "coop:battle:status:" + enemy_id + ":feebleness"
+		_check(_page.press(buff_id) and _page._management_confirm.dialog_text.contains("当前层数 2"), "enemy status opens the live rules and stack count")
+		_page._management_confirm.canceled.emit()
+		await process_frame
+		_check(_commands.size() == before, "status detail sends no battle command")
+		_check(_page.press("coop:battle:hand:2") and is_instance_valid(_page._reference), "click teammate to inspect current hand")
+		await _capture("teammate-hand")
+		_check(_page._reference._cards == state.battle.team[1].hand, "read-only browser uses teammate's authoritative current hand")
+		_check(not _page.press("coop:battle:end") and _commands.size() == before, "reading the hand blocks background actions")
+		_page._reference.close()
+		await process_frame
 		var card_id := ""
 		for card: Dictionary in state.battle.personal.hand:
 			if card.face.get("target") == "task":
@@ -98,27 +155,245 @@ func _verify() -> void:
 			_check(_page.press("coop:battle:target:" + target), "task target makes refreshed preview")
 			await process_frame
 			await process_frame
-			_check(_page.press("coop:battle:play"), "server-approved card is submitted")
-			_check(_room.snapshot("1").revision > state.revision, "actual rule engine advanced")
+			_check(not _page._buttons["coop:battle:play"].disabled, "click selection offers confirmation after the authoritative preview")
+			_page._battle.cancel_selection()
+			await _test_drag(card_id, target)
+		await _test_guard()
 		_check(_page.press("coop:battle:end"), "end action sends a real command")
 	_snapshot()
 	_check(not _page.press("coop:battle:end"), "ended seat cannot end another action")
-	for index in range(1, 5):
+	for index in range(1, seat_count + 1):
 		_submit(str(index), "room.suspend_confirm", {})
 	_snapshot()
 	_check(_room.snapshot("1").status == "suspended" and _page._buttons.has("coop:resume"), "suspended state has a restore control")
 	await _capture("suspended")
 	_check(_page.press("coop:resume") and _room.snapshot("1").status == "running", "resumes original battle")
-	await _test_rooms(loaded.data)
+	_room.detach("2", _generation["2"], _now)
+	_snapshot()
+	_check(is_instance_valid(_page._battle) and not _page.press("coop:battle:end"), "disconnect keeps the battlefield visible and locks actions")
+	await _capture("disconnected")
+	_check(_page.press("coop:options") and _page._buttons["coop:suspend_offline"].visible, "host can reach both management actions on a paused battle")
+	await _capture("paused-menu")
+	if UiStyle.web_touch:
+		var menu_scroll := _page._toolbar.find_child("MenuScroll", true, false) as ScrollContainer
+		var bounds := menu_scroll.get_global_rect()
+		for action in ["coop:suspend_offline", "coop:abandon"]:
+			_check(bounds.encloses(_page._buttons[action].get_global_rect().grow(-1)),
+				"both host stop actions are visible without scrolling on a short phone")
+	_check(_page.press("coop:suspend_offline"), "saving a paused battle opens confirmation")
+	_page._management_confirm.confirmed.emit()
+	await _capture("host-suspended")
+	_check(_room.snapshot("1").status == "suspended" and not _page.press("coop:resume"), "host can save while the offline seat blocks resume")
+	_generation["2"] = _room.attach("2", _now).generation
+	_snapshot()
+	_check(_page.press("coop:resume") and _room.snapshot("1").phase_id == state.phase_id, "host resumes the same phase after teammate returns")
+	if seat_count == 4:
+		await _test_rooms(loaded.data)
 	for failure in _failures:
 		push_error(failure)
 	print("Coop UI: %d checks, %d failures, commands %s" % [_checks, _failures.size(), JSON.stringify(_commands)])
 	quit(0 if _failures.is_empty() else 1)
 
 
+func _add_battle_statuses() -> void:
+	var battle := _room._match._battle
+	var first := battle._project(1)
+	var events: Array[RuleEvent] = []
+	_check(battle._engine._gain_status_on_target(first, {"status": "inspiration", "stacks": 2}, first.player.entity_id, events).ok, "production rules grant the host an inspiration buff")
+	_check(battle._engine._gain_status_on_target(first, {"status": "feebleness", "stacks": 2, "target": "task"}, first.tasks[0].task_id, events).ok, "production rules weaken the shared enemy")
+	battle._capture(1, first)
+	var second := battle._project(2)
+	_check(battle._engine._gain_status_on_target(second, {"status": "drowsiness", "stacks": 1}, second.player.entity_id, events).ok, "production rules grant the teammate drowsiness")
+	battle._capture(2, second)
+	_room._revision += 1
+
+
+func _check_stage(board: Dictionary) -> void:
+	var deck: Button = _page._buttons["coop:deck"]
+	var turn: Button = _page._buttons["coop:battle:end"]
+	var hand: ScrollContainer = _page._battle._hand_scroll
+	_check(deck.get_global_rect().position.x >= hand.get_global_rect().end.x and deck.get_parent().get_parent() == turn.get_parent().get_parent(),
+		"deck is to the right of the hand and in the same control group as end turn")
+	_check(turn.get_global_rect().position.y - deck.get_global_rect().end.y <= 10, "deck sits immediately above end turn")
+	_check(_page._buttons["coop:battle:status:seat:1:inspiration"].entry.count == 2, "host buff shows two stacks")
+	var host_status: Button = _page._buttons["coop:battle:status:seat:1:inspiration"]
+	_check(host_status.size == Vector2(44, 44), "status uses the full single-player touch size")
+	if UiStyle.web_touch:
+		_check(turn.get_global_rect().end.y <= root.size.y, "touch end turn fits the visible canvas")
+		_check(host_status.get_global_rect().position.y > _page._battle._stage_scroll.get_global_rect().position.y,
+			"the first status is visible inside the battlefield")
+		for card: UiOfferCard in _page._battle._hand_cards:
+			_check(card._face.battle_hand and card.size.x >= 68, "hand uses the readable single-player touch face")
+	_check(_page._buttons["coop:battle:status:seat:2:drowsiness"].entry.count == 1, "teammate has only their own status")
+	_check(not _page._buttons.has("coop:battle:status:seat:3:drowsiness"), "the other seats do not inherit personal statuses")
+	var player_sizes: Array[float] = []
+	var ground_lines: Array[float] = []
+	for actor: BattleActorView in _page._battle._actors.values():
+		var art := actor.rig.rest_art_bounds()
+		var visible_height := art.size.y * actor.rig.scale.y
+		ground_lines.append(actor.get_global_rect().end.y)
+		if actor.actor_kind == "player":
+			player_sizes.append(visible_height)
+		else:
+			var minimum := 76 if UiStyle.web_touch and root.size.x < 700 else (88 if UiStyle.web_touch else 105)
+			_check(visible_height >= minimum, "%s art height %.1f in %s, tile %s" % [
+				actor.definition_id, visible_height, root.size, actor.size])
+	var depth := float(ground_lines.max()) - float(ground_lines.min())
+	_check(depth >= 4 and depth <= 22, "front and rear allies are staggered near the enemy foot line")
+	for target: Button in _page._battle._task_buttons.values():
+		_check(target.size.y < (target.get_parent() as Control).size.y - 10, "enemy hit area excludes vacant column space")
+		_check(_page._battle._task_at(target.get_global_rect().get_center()) == target.get_meta("uid").trim_prefix("coop:battle:target:"),
+			"the enemy art accepts the matching drag target")
+	if not UiStyle.web_touch:
+		_check(float(player_sizes.max()) - float(player_sizes.min()) <= 6, "desktop character silhouettes share a common height")
+	for seat: Dictionary in board.team:
+		for status: Dictionary in seat.statuses:
+			_check(not status.has("instance_id") and not status.has("source_id"), "public player status excludes private IDs")
+
+
+func _test_guard() -> void:
+	var board: Dictionary = _room.snapshot("1").battle
+	for card: Dictionary in board.personal.hand:
+		var face := CardDisplayModel.from_card(card)
+		if face.category != "defense" or not card.face.effects.any(func(effect): return effect.op == "relax"):
+			continue
+		_check(_page.press("coop:battle:card:" + str(card.card_id)), "defense card previews from its shared shield face")
+		await process_frame
+		await process_frame
+		_check(_page.press("coop:battle:play"), "defense card uses normal authoritative play")
+		await _capture("guard-feedback")
+		var after: Dictionary = _room.snapshot("1").battle
+		_check(int(after.personal.player.relax) > int(board.personal.player.relax)
+			and _page._buttons.has("coop:battle:status:seat:1:relax"), "actual defense value appears on the shield HUD")
+		_check(_page._battle.get_children().any(func(child): return child.has_meta("coop_battle_feedback")),
+			"a committed defense card produces battle feedback")
+		return
+	_check(false, "fixture contains a playable defense card")
+
+
+func _test_drag(card_id: String, target: String) -> void:
+	await process_frame
+	await process_frame
+	var view := _page._battle
+	var card: Button = _page._buttons["coop:battle:card:" + card_id]
+	var start := card.get_global_transform_with_canvas() * Vector2(card.size.x * .16, card.size.y * .5)
+	var enemy: Button = _page._buttons["coop:battle:target:" + target]
+	var destination := enemy.get_global_rect().get_center()
+	var before := _commands.size()
+	var emulate_mouse := Input.is_emulating_mouse_from_touch()
+	if UiStyle.web_touch:
+		Input.set_emulate_mouse_from_touch(false)
+	await _test_hand_gestures(card_id, target, start, destination, before)
+	Input.set_emulate_mouse_from_touch(emulate_mouse)
+
+
+func _test_hand_gestures(card_id: String, target: String, start: Vector2, destination: Vector2, before: int) -> void:
+	var view := _page._battle
+	if UiStyle.web_touch:
+		# Force an overflowing tray even if this encounter only draws five cards.
+		var hand_holder := view._hand_scroll.get_child(0) as Control
+		hand_holder.custom_minimum_size.x = view._hand_scroll.size.x + 96
+		await process_frame
+		await process_frame
+		var offset := view._hand_scroll.scroll_horizontal as int
+		_pointer("down", start)
+		_pointer("move", start - Vector2(64, 0))
+		_check(view._scrolling_hand and view._hand_scroll.scroll_horizontal > offset, "a touch swipe scrolls the hand")
+		_pointer("up", start - Vector2(64, 0))
+		_check(_commands.size() == before and not view.has_selection(), "a horizontal touch swipe never selects or plays")
+		view._hand_scroll.scroll_horizontal = offset
+		await process_frame
+		_pointer("down", start)
+		await create_timer(.6).timeout
+		_check(_page._preview_pinned and _page._preview_card.get_meta("uid") == "coop:battle:card:" + card_id,
+			"long-press opens the full card without mouse emulation")
+		_pointer("up", start)
+		_check(_commands.size() == before and not view.has_selection(), "long-press does not select or play a card")
+		_page.close_card_preview()
+
+	_pointer("down", start)
+	if UiStyle.web_touch:
+		_pointer("move", destination, 1)
+		_pointer("up", destination, 1)
+		_check(view._touch_index == 0 and not is_instance_valid(view._drag_ghost),
+			"a second finger cannot aim or release the first card")
+	_pointer("move", start - Vector2(0, 28))
+	_check(is_instance_valid(view._drag_ghost), "drag shows the shared battle card")
+	_pointer("move", destination)
+	await _capture("drag-target")
+	_check(view._aim.visible and view._aim.valid_target and _commands.size() == before, "holding on an enemy shows a valid aim without playing")
+	_pointer("up", start)
+	_check(not view.has_selection() and not is_instance_valid(view._drag_ghost) and _commands.size() == before,
+		"returning a dragged card to the hand cancels")
+	await process_frame
+	await process_frame
+
+	_hold_previews = true
+	_pointer("down", start)
+	_pointer("move", destination)
+	var empty_field := Vector2(view._stage_scroll.get_global_rect().get_center().x, destination.y)
+	empty_field.x = view._actors["seat:1"].get_global_rect().get_center().x
+	_pointer("up", empty_field)
+	_check(_held_previews.size() == 1 and _commands.size() == before, "an empty drop waits for the card preview")
+	if _held_previews.size() != 1:
+		return
+	_page.receive(_held_previews.pop_front())
+	_check(not view.has_selection() and _commands.size() == before, "an attack dropped away from an enemy is canceled")
+	await process_frame
+	await process_frame
+
+	_pointer("down", start)
+	_pointer("move", destination)
+	_pointer("up", destination)
+	_check(_held_previews.size() == 1 and _commands.size() == before, "a fast drop records the enemy before the first preview returns")
+	if _held_previews.size() != 1:
+		return
+	var first_quote: Dictionary = _held_previews.pop_front()
+	_page.receive(first_quote)
+	_page.receive(first_quote)
+	_check(_held_previews.size() == 1 and _commands.size() == before, "a duplicate preliminary preview cannot submit the card")
+	if _held_previews.size() != 1:
+		return
+	var final_quote: Dictionary = _held_previews.pop_front()
+	_hold_previews = false
+	_page.receive(final_quote)
+	_page.receive(final_quote)
+	_check(_commands.size() == before + 1 and _commands.back().payload.card_instance_id == card_id
+		and _commands.back().payload.target_ids == [target], "a delayed drop submits exactly one selected attack")
+	_check(not _room.snapshot("1").battle.personal.hand.any(func(card_data: Dictionary): return card_data.card_id == card_id),
+		"the authoritative engine removes the played card from the hand")
+
+
+func _pointer(kind: String, point: Vector2, touch_index: int = 0) -> void:
+	if UiStyle.web_touch:
+		if kind == "move":
+			var drag := InputEventScreenDrag.new()
+			drag.position = point
+			drag.index = touch_index
+			Input.parse_input_event(drag)
+		else:
+			var touch := InputEventScreenTouch.new()
+			touch.position = point
+			touch.index = touch_index
+			touch.pressed = kind == "down"
+			Input.parse_input_event(touch)
+	elif kind == "move":
+		var motion := InputEventMouseMotion.new()
+		motion.position = point
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+		root.push_input(motion, true)
+	else:
+		var button := InputEventMouseButton.new()
+		button.position = point
+		button.button_index = MOUSE_BUTTON_LEFT
+		button.pressed = kind == "down"
+		root.push_input(button, true)
+	Input.flush_buffered_events()
+
+
 func _test_directory() -> void:
 	_page.render({"coop_create": true, "coop_lobby": true})
-	var public_room := {"room_id": ROOM, "host_name": "队友", "seats": 1, "capacity": 4, "joined": false,
+	var public_room := {"room_id": ROOM, "host_name": "队友", "room_name": "四年同队", "seats": 1, "capacity": 4, "joined": false,
 		"has_password": true}
 	_page.receive({"type": "lobby", "data": [public_room]})
 	await _capture("team-lobby")
@@ -137,10 +412,18 @@ func _test_directory() -> void:
 	_check(_page.press("coop:form:cancel"), "cancel returns to the directory")
 	_check(_page.press("coop:create") and not _page._form_public, "new rooms default to private")
 	_check(_page.press("coop:privacy:true") and _page._form_public, "room can be made public")
+	var title: LineEdit = _page.find_child("CoopRoomName", true, false)
+	title.text = " 四年同队 "
+	title.text_changed.emit(title.text)
 	await _capture("team-room-create")
 	_check_target("coop:form:submit")
-	_check(_page.press("coop:form:submit") and _room_request == {"operation": "create", "value": {"is_public": true}},
-		"public room creation supports an empty password")
+	if UiStyle.web_touch:
+		var password_field: LineEdit = _page.find_child("CoopRoomPassword", true, false)
+		_check(password_field.get_global_rect().end.y <= _page._scroll.get_global_rect().end.y,
+			"the name and optional password are both usable on the first creation screen")
+	_check(_page.press("coop:form:submit")
+		and _room_request == {"operation": "create", "value": {"is_public": true, "room_name": "四年同队"}},
+		"creation sends the typed room name and supports an empty password")
 	_page.receive({"type": "lobby", "data": []})
 
 
@@ -148,6 +431,12 @@ func _test_rooms(catalog: ContentDB) -> void:
 	if not _open_fixture(catalog, "event", "V04"):
 		return
 	await _capture("event-vote")
+	if UiStyle.web_touch:
+		_check_body_target_visible("coop:event.vote:upgrade_work")
+		_check(_page.press("coop:event:story") and is_instance_valid(_page._management_confirm),
+			"event story is available separately from the vote")
+		_page._management_confirm.canceled.emit()
+		await process_frame
 	_check(_page.press("coop:event.vote:upgrade_work"), "event vote uses the production event and branch")
 	var event_id: String = _room.snapshot("1").event_instance_id
 	for number in range(2, 5):
@@ -155,6 +444,8 @@ func _test_rooms(catalog: ContentDB) -> void:
 	_snapshot()
 	await _capture("event-confirm")
 	_check(_page.press("coop:event:confirm"), "V04 can be confirmed with the actual payment and candidates")
+	_check(_page.room.confirmed_seats == [1] and not _page._buttons.has("coop:event:confirm"),
+		"an already-confirmed player can review the event while others still choose")
 	for number in range(2, 5):
 		_submit(str(number), "event.confirm", {"event_instance_id": event_id, "option_id": "skip"})
 	_snapshot()
@@ -234,19 +525,23 @@ func _transport(operation: String, message: Variant) -> void:
 	if message.type == "battle.preview":
 		var quote := _room.preview("1", _generation["1"], message.payload)
 		quote.request_id = message.request_id
-		_page.receive.call_deferred({"type": "battle.preview", "data": quote})
+		var response := {"type": "battle.preview", "data": quote}
+		if _hold_previews:
+			_held_previews.append(response)
+		else:
+			_page.receive.call_deferred(response)
 		return
 	message.command_id = CoopProtocol.new_uuid()
 	_commands.append(message.duplicate(true))
-	var receipt := _room.submit("1", _generation["1"], message, _now, {"match_id": MATCH, "seed": "42"})
+	var receipt := _room.submit("1", _generation["1"], message, _now, {"match_id": MATCH, "seed": "42", "random_targets": true})
 	_check(receipt.accepted, "UI command accepted: " + str(message.action))
 	_page.receive({"type": "receipt", "data": receipt})
 	_snapshot()
 
 
 func _snapshot() -> void:
-	var snapshot: Dictionary = SnapshotCodec.normalize_numbers(JSON.parse_string(JSON.stringify(_room.snapshot("1"))))
-	_page.receive({"type": "room_snapshot", "data": snapshot})
+	var snapshot: Dictionary = SnapshotCodec.normalize_numbers(JSON.parse_string(JSON.stringify(_room.snapshot("1", int(_page.room.get("revision", -1))))))
+	_page.receive({"type": snapshot.type, "data": snapshot})
 
 
 func _submit(account: String, action: String, payload: Dictionary) -> void:

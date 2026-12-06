@@ -73,7 +73,7 @@ def ready():
         if error.orig.args[0] != 1146:
             raise
         raise HTTPException(503, "database_not_migrated") from None
-    revisions = {"0011_coop_lobby"} if enabled("COOP") else {"0009_match_details", "0010_coop_rooms", "0011_coop_lobby"}
+    revisions = {"0012_coop_room_name"} if enabled("COOP") else {"0009_match_details", "0010_coop_rooms", "0011_coop_lobby", "0012_coop_room_name"}
     if row is None or row["version_num"] not in revisions:
         raise HTTPException(503, "database_not_migrated")
     return {"status": "ok", "migration": row["version_num"]}

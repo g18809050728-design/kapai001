@@ -1233,6 +1233,35 @@ func _execute_effect_list(
 	return GameResult.success(null)
 
 
+static func task_view(task: Dictionary, source: ContentDB) -> Dictionary:
+	var view := task.duplicate(true)
+	if source == null:
+		return view
+	var definition := source.get_definition("task", str(task.get("definition_id", "")))
+	if not definition.ok:
+		return view
+	if bool(definition.data.get("taunt", false)):
+		view["taunt"] = true
+	var traits := {}
+	for key in [
+		"victory_required", "shield_persistent", "self_copy_every_round",
+		"self_copy_interval", "self_copy_work_percent", "draw_reduction",
+		"first_card_cost_bonus", "discard_on_first_card", "max_vitality_reduction",
+		"on_complete_effects",
+	]:
+		if definition.data.has(key):
+			traits[key] = definition.data[key]
+	view["traits"] = traits
+	var phases: Array = definition.data.get("phases", [])
+	view["phase_count"] = phases.size()
+	for index in phases.size():
+		if str(phases[index].get("phase_key", "")) == str(task.get("phase_key", "")):
+			view["phase_index"] = index + 1
+			view["intent_phase"] = phases[index]
+			break
+	return view
+
+
 ## Forecast from the public state and the skills already shown for this round.
 ## Later pressure hits and reactions can still alter the board before a task acts.
 func preview_enemy_intents(state: BattleState) -> Dictionary:

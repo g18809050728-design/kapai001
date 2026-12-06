@@ -11,6 +11,8 @@ import shutil
 
 
 CHUNK_SIZE = 8 * 1024 * 1024
+GODOT_PACK_WRITE = b"FS.writeFile(path,new Uint8Array(buffer))"
+OWNED_PACK_WRITE = b'FS.writeFile(path,new Uint8Array(buffer),{canOwn:path==="index.pck"})'
 ENGINE_FILES = (
     "index.js", "index.wasm", "index.audio.worklet.js",
     "index.audio.position.worklet.js",
@@ -59,12 +61,20 @@ def prepare(source, output, pack=None):
         link(pack, output / "index.pck")
 
     engine_hash = hashlib.sha256()
+    # The preloader releases its pack immediately after copyToFS. Let MEMFS
+    # take ownership of those immutable bytes instead of allocating a second pack.
+    engine_script = (source / "index.js").read_bytes()
+    if engine_script.count(GODOT_PACK_WRITE) == 1:
+        engine_script = engine_script.replace(GODOT_PACK_WRITE, OWNED_PACK_WRITE, 1)
     for name in ENGINE_FILES:
-        engine_hash.update(bytes.fromhex(digest(source / name)))
+        engine_hash.update(hashlib.sha256(engine_script).digest() if name == "index.js" else bytes.fromhex(digest(source / name)))
     engine_dir = assets / engine_hash.hexdigest()
     engine_dir.mkdir(parents=True, exist_ok=True)
     for name in (*ENGINE_FILES, wasm_gzip.name):
-        link(source / name, engine_dir / name)
+        if name == "index.js":
+            (engine_dir / name).write_bytes(engine_script)
+        else:
+            link(source / name, engine_dir / name)
 
     loader = Path(__file__).resolve().parents[1] / "web" / "pack-loader.js"
     loader_dir = assets / digest(loader)
@@ -94,6 +104,8 @@ def prepare(source, output, pack=None):
     config = json.dumps({"engine": engine, "chunks": chunks}, separators=(",", ":"))
     html = html.replace(script_tag, f'<script src="{engine}.js"></script>\n'
                         f'<script src="{loader_url}"></script>')
+    shell_version = digest(source / "game-shell.js")[:16]
+    html = html.replace('src="game-shell.js"', f'src="game-shell.js?v={shell_version}"')
     html = html.replace(start_call, f"KapaiWebPack.start(engine, GODOT_CONFIG, {config}, {{")
     temporary_html = output / "index.html.tmp"
     temporary_html.write_text(html, encoding="utf-8")

@@ -20,7 +20,7 @@ static func draw(page: Variant, phase: String) -> void:
 	var personal: Dictionary = page.personal()
 	var pane: VBoxContainer = page.room_panel(page.body)
 	page._draw_team(pane)
-	if room.get("confirmed_seats", []).has(room.seat_no):
+	if phase != "event_personal" and room.get("confirmed_seats", []).has(room.seat_no):
 		page.add_text(pane, "已确认，等候队友完成选择。", 18, UiStyle.BRASS)
 		return
 	match phase:
@@ -40,26 +40,53 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 	var event: Dictionary = page._dict(personal.get("event"))
 	var event_id := str(event.get("definition_id", ""))
 	var row: HBoxContainer = page.add_row(pane)
+	var event_title := UiStyle.label(event_id)
+	var narrative := CampusRoomIllustration.narrative("E", event_id)
 	var art := TextureRect.new()
 	art.texture = _event_art(event_id)
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	art.custom_minimum_size = Vector2(150 if UiStyle.web_touch else 260, 146)
+	art.custom_minimum_size = Vector2(64, 44) if UiStyle.web_touch else Vector2(240, 140)
 	row.add_child(art)
 	var text := VBoxContainer.new()
 	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_child(text)
-	page.add_text(text, UiStyle.label(event_id), 25, UiStyle.BRASS)
-	page.add_text(text, CampusRoomIllustration.narrative("E", event_id), 17, UiStyle.CREAM)
+	var title_label: Label = page.add_text(text, event_title, 18 if UiStyle.web_touch else 25, UiStyle.BRASS)
+	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if UiStyle.web_touch:
+		var story: Button = page._button(row, "coop:event:story", "查看剧情",
+			func(): page.show_battle_detail(event_title, narrative, true))
+		story.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		if voting:
+			var tally: Label = page.add_text(row, "%d/%d 人已投" % [room.get("voted_seats", []).size(), room.seats.size()], 12, UiStyle.BRASS)
+			row.move_child(tally, story.get_index())
+			tally.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			tally.size_flags_horizontal = Control.SIZE_SHRINK_END
+			tally.autowrap_mode = TextServer.AUTOWRAP_OFF
+	else:
+		page.add_text(text, narrative, 17, UiStyle.CREAM)
 	var actions: HBoxContainer
-	if not voting:
+	var ballots: Control = pane
+	var confirmed: bool = room.get("confirmed_seats", []).has(room.seat_no)
+	if voting and UiStyle.web_touch:
+		var grid := GridContainer.new()
+		grid.columns = clampi(event.get("options", []).size(), 1, 3)
+		grid.add_theme_constant_override("h_separation", 6)
+		grid.add_theme_constant_override("v_separation", 6)
+		pane.add_child(grid)
+		ballots = grid
+	elif voting:
+		var progress := "%d/%d 人已投" % [room.get("voted_seats", []).size(), room.seats.size()]
+		page.add_text(text, progress, 13, UiStyle.BRASS)
+	elif not confirmed:
 		actions = page.add_row(page.footer)
-		page._action(actions, "coop:event:skip", "跳过", "event.confirm", {"event_instance_id": room.event_instance_id, "option_id": "skip"})
+		page._action(actions, "coop:event:skip", "本人跳过", "event.confirm", {"event_instance_id": room.event_instance_id, "option_id": "skip"})
 	for option: Dictionary in event.get("options", []):
 		var id := str(option.option_id)
 		if not voting and room.get("event_branch") != id:
 			continue
-		var title := CampusRoomIllustration.option_title(event_id, id, UiStyle.label(str(option.get("label_key", id))))
+		var title := CampusRoomIllustration.option_title(event_id, id, EventText.option_name(id, str(option.get("label_key", ""))))
 		var caption := title + "\n" + UiStyle.describe_effects(option.get("effects", []))
 		var cost: Dictionary = option.get("cost", {})
 		var amounts: Array[String] = []
@@ -69,9 +96,13 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 		if not amounts.is_empty():
 			caption += "\n本人费用 " + " · ".join(amounts)
 		if voting:
-			_vote(page, text, room, "event.vote", id, caption, {"event_instance_id": room.event_instance_id, "branch_id": id})
+			_vote(page, ballots, room, "event.vote", id, caption, {"event_instance_id": room.event_instance_id, "branch_id": id})
 			continue
-		page.add_text(text, caption, 16, UiStyle.CREAM)
+		page.add_text(pane, "队伍选择 · " + title, 16, UiStyle.BRASS)
+		if confirmed:
+			page.add_text(pane, "你的选择已确认，等待其他玩家。", 16, UiStyle.CREAM)
+			return
+		page.add_text(pane, caption.trim_prefix(title + "\n"), 16, UiStyle.CREAM)
 		var payload := {"event_instance_id": room.event_instance_id, "option_id": id, "selection_ids": []}
 		var permitted: bool = option.get("enabled", false)
 		for index in option.effects.size():
@@ -80,7 +111,7 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 			if effect.op in ["upgrade_card", "remove_card"]:
 				var choices: Array = option.get("eligible_card_ids", [])
 				if effect.get("all_eligible", false):
-					page.add_text(text, "符合条件的卡牌 %d 张" % choices.size(), 15, UiStyle.CREAM)
+					page.add_text(pane, "符合条件的卡牌 %d 张" % choices.size(), 15, UiStyle.CREAM)
 				else:
 					var picked := _deck_picker(page, pane, key, personal, choices)
 					if not picked.is_empty():
@@ -101,7 +132,7 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 		var reason := ""
 		if not option.get("enabled", false) and not option.get("blocking", []).is_empty():
 			reason = page.error_text(str(option.blocking[0].code))
-			page.add_text(text, reason, 14, UiStyle.BRASS)
+			page.add_text(pane, reason, 14, UiStyle.BRASS)
 		var confirmation := "确认本人行动" if amounts.is_empty() else "确认 · 支付 " + "、".join(amounts)
 		page._action(actions, "coop:event:confirm", confirmation, "event.confirm", payload, permitted, reason)
 
@@ -267,8 +298,15 @@ static func _campaign(page: Variant, pane: VBoxContainer, room: Dictionary, pers
 
 static func _vote(page: Variant, parent: Node, room: Dictionary, action: String, id: String, caption: String, payload: Dictionary) -> void:
 	var voted: bool = room.get("vote") == id
-	var button: Button = page._action(parent, "coop:" + action + ":" + id, ("✓ " if voted else "") + caption + "  ·  %d 票" % int(room.vote_counts.get(id, 0)), action, payload, not voted)
-	UiStyle.story_choice(button)
+	var count := "%d 票%s" % [int(room.vote_counts.get(id, 0)), " · 你已投" if voted else ""]
+	var pieces := caption.split("\n", true, 1)
+	var label := pieces[0] + " · " + count
+	if pieces.size() > 1:
+		label += "\n" + pieces[1]
+	var button: Button = page._action(parent, "coop:" + action + ":" + id, label, action, payload, not voted)
+	UiStyle.story_choice(button, UiStyle.web_touch and action == "event.vote")
+	if voted:
+		button.add_theme_stylebox_override("disabled", UiStyle.surface(Color("303b38"), UiStyle.BRASS, 5))
 
 
 static func _pick(page: Variant, parent: Node, key: String, id: String, caption: String) -> Button:

@@ -12,6 +12,7 @@ var _seats: Array[Dictionary] = []
 var _rng_state := {}
 var _ended := {}
 var _intent_targets := {}
+var _random_targets := false
 var _erosion_owners := {}
 var _pending_seat := 0
 var _outcome := {}
@@ -21,10 +22,11 @@ func _init(engine: BattleEngine) -> void:
 	_engine = engine
 
 
-static func begin(catalog: ContentDB, inputs: Array[Dictionary]) -> GameResult:
+static func begin(catalog: ContentDB, inputs: Array[Dictionary], random_targets: bool = true) -> GameResult:
 	if inputs.size() < CoopProtocol.MIN_SEATS or inputs.size() > CoopProtocol.MAX_SEATS:
 		return _error(&"INVALID_ROSTER", "coop.battle.roster")
 	var battle := CoopBattle.new(BattleEngine.new(catalog))
+	battle._random_targets = random_targets
 	var first: Dictionary = inputs[0]
 	var rng_state: Variant = first.get("rng_state")
 	var events: Array[RuleEvent] = []
@@ -175,10 +177,10 @@ func _run_round(events: Array[RuleEvent]) -> GameResult:
 		if not _outcome.is_empty():
 			_rng_state = rng.export_state().to_dictionary()
 			return _settle(seat_no, events)
-	_rng_state = rng.export_state().to_dictionary()
 	_ended.clear()
 	_intent_targets.clear()
-	_refresh_targets(events)
+	_refresh_targets(events, rng)
+	_rng_state = rng.export_state().to_dictionary()
 	return GameResult.success(null)
 
 
@@ -208,7 +210,7 @@ func _run_enemy(rng: RandomSource, rules: Dictionary, events: Array[RuleEvent]) 
 	_shared.phase = "enemy_skill"
 	var pending_summons: Array[Dictionary] = []
 	var pending_transforms: Array[Dictionary] = []
-	_refresh_targets(events)
+	_refresh_targets(events, rng)
 	for task_id: String in _task_ids():
 		if not _intent_targets.has(task_id):
 			continue
@@ -236,7 +238,7 @@ func _run_enemy(rng: RandomSource, rules: Dictionary, events: Array[RuleEvent]) 
 				_apply_enemy_pressure(task_id, pressure, bool(intent.get("pressure_all", false)), segment, events)
 				if not _outcome.is_empty():
 					return _settle(_intent_targets[task_id], events)
-				_refresh_targets(events)
+				_refresh_targets(events, rng)
 			if seat_no != _intent_targets[task_id]:
 				seat_no = _intent_targets[task_id]
 				pressure = _pressure(_project(seat_no), task, rules)
@@ -331,24 +333,39 @@ func _task_ids() -> Array:
 	return _shared.tasks.map(func(task): return task.task_id)
 
 
-func _refresh_targets(events: Array[RuleEvent]) -> void:
+func _refresh_targets(events: Array[RuleEvent], round_rng: RandomSource = null) -> void:
 	var living := _living()
 	if living.is_empty():
 		return
 	var eligible: Array = _shared.tasks.filter(func(task): return task.eligible_round <= _shared.round_index)
+	var local_rng: RandomSource
 	var targets := {}
 	for task: Dictionary in eligible:
 		var chosen: int = _intent_targets.get(task.task_id, 0)
 		if not living.has(chosen):
-			chosen = living.front()
-			for seat_no in living:
-				var candidate: Dictionary = _seats[seat_no - 1].player
-				var incumbent: Dictionary = _seats[chosen - 1].player
-				if candidate.vitality * incumbent.max_vitality < incumbent.vitality * candidate.max_vitality:
-					chosen = seat_no
+			if _random_targets:
+				if round_rng == null and local_rng == null:
+					local_rng = RandomSource.new()
+					local_rng.restore_state(_rng_state)
+				var rng := round_rng if round_rng != null else local_rng
+				chosen = living[rng.draw_int("battle", 0, living.size() - 1).data]
+			else:
+				chosen = _legacy_target(living)
 			_engine._add_event(events, "intent_target_changed", task.task_id, [], {"seat_no": chosen})
 		targets[task.task_id] = chosen
 	_intent_targets = targets
+	if local_rng != null:
+		_rng_state = local_rng.export_state().to_dictionary()
+
+
+func _legacy_target(living: Array[int]) -> int:
+	var chosen: int = living.front()
+	for seat_no in living:
+		var candidate: Dictionary = _seats[seat_no - 1].player
+		var incumbent: Dictionary = _seats[chosen - 1].player
+		if candidate.vitality * incumbent.max_vitality < incumbent.vitality * candidate.max_vitality:
+			chosen = seat_no
+	return chosen
 
 
 func _living() -> Array[int]:
@@ -415,42 +432,85 @@ func _capture(seat_no: int, state: BattleState) -> void:
 		_outcome = {"result": state.outcome.result, "reason": state.outcome.reason}
 
 
-func view(seat_no: int) -> Dictionary:
+func view(seat_no: int, live: bool = true) -> Dictionary:
 	if seat_no < 1 or seat_no > _seats.size():
 		return {}
 	var state := _project(seat_no)
 	var teammates: Array[Dictionary] = []
 	for number in range(1, _seats.size() + 1):
 		var seat: Dictionary = _seats[number - 1]
-		teammates.append({
+		var entry := {
 			"seat_no": number, "character_id": seat.character_id,
 			"vitality": seat.player.vitality, "max_vitality": seat.player.max_vitality,
 			"ended": _ended.has(number), "retired": int(seat.player.vitality) == 0,
-		})
-	var hand: Array[Dictionary] = []
-	for card_id: String in state.zones.hand:
-		var card: Dictionary = state.card_by_id[card_id].duplicate(true)
+		}
+		if live:
+			entry["relax"] = seat.player.get("relax", 0)
+			entry["statuses"] = _display_statuses(seat.statuses, str(seat.player.entity_id))
+			if number != seat_no:
+				entry["hand"] = _visible_cards(_project(number), "hand", true)
+		teammates.append(entry)
+	var personal := {
+		"player": state.player, "hand": _visible_cards(state, "hand"), "relics": state.relics,
+		"units": state.units, "character_state": state.v3,
+		"choice": state.resolution.get("choice") if _pending_seat == seat_no and state.resolution is Dictionary else null,
+	}
+	if live:
+		var piles := {}
+		for zone in ["draw", "discard", "exhaust"]:
+			piles[zone] = _visible_cards(state, zone)
+		piles.draw.sort_custom(func(a, b):
+			return "%s|%s|%s" % [a.definition_id, a.get("upgrade_level", 0), a.card_id] < "%s|%s|%s" % [b.definition_id, b.get("upgrade_level", 0), b.card_id])
+		personal["piles"] = piles
+	var tasks: Array[Dictionary] = []
+	for raw: Dictionary in state.tasks:
+		var task := BattleEngine.task_view(raw, _engine._catalog) if live else raw.duplicate(true)
+		task["target_seat_no"] = _intent_targets.get(task.task_id)
+		if live:
+			task["intent_waiting"] = int(task.get("eligible_round", 1)) > state.round_index
+			task["taunting"] = task.get("taunt", false) and not task.intent_waiting and int(task.work_remaining) > 0
+			var summon_key := BattleState.counter_key(GameConstants.COUNTER_SCOPE_BATTLE, task.task_id, &"summon")
+			task["intent_summon_used"] = int(state.counters.get(summon_key, 0)) > 0
+		tasks.append(task)
+	var result := {
+		"battle_id": state.battle_id, "round_index": state.round_index,
+		"ddl": state.ddl, "phase": state.phase, "tasks": tasks, "team": teammates,
+		"outcome": _outcome.duplicate(), "pending_seat_no": _pending_seat,
+		"personal": personal,
+	}
+	if live:
+		var rules := _engine._loaded_ruleset()
+		result["status_rules"] = rules.data.get("statuses", {}) if rules.ok else {}
+		result["statuses"] = _display_statuses(_shared.get("statuses", []))
+	return result
+
+
+func _display_statuses(statuses: Array, target: String = "") -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for status: Dictionary in statuses:
+		if target.is_empty() or status.target_id == target:
+			result.append({"target_id": status.target_id if target.is_empty() else "", "status_id": status.status_id, "stacks": status.stacks})
+	return result
+
+
+func _visible_cards(state: BattleState, zone: String, teammate: bool = false) -> Array[Dictionary]:
+	var cards: Array[Dictionary] = []
+	for card_id: String in state.zones.get(zone, []):
+		var source: Dictionary = state.card_by_id[card_id]
+		# Teammate hands expose the current face, never the actionable instance.
+		var card := {"definition_id": source.definition_id, "upgrade_level": source.get("upgrade_level", 0)} if teammate else source.duplicate(true)
 		var face := _engine.resolve_face(state, card_id)
 		var cost := _engine.calculate_cost(state, card_id)
 		if face.ok:
+			if teammate:
+				face.data.erase("card_instance_id")
+				face.data.erase("origin_card_id")
 			card.face = face.data
 		if cost.ok:
 			card.effective_cost = cost.data.cost
 			card.effective_vitality_cost = cost.data.vitality_cost
-		hand.append(card)
-	var tasks := state.tasks.duplicate(true)
-	for task: Dictionary in tasks:
-		task["target_seat_no"] = _intent_targets.get(task.task_id)
-	return {
-		"battle_id": state.battle_id, "round_index": state.round_index,
-		"ddl": state.ddl, "phase": state.phase, "tasks": tasks, "team": teammates,
-		"outcome": _outcome.duplicate(), "pending_seat_no": _pending_seat,
-		"personal": {
-			"player": state.player, "hand": hand, "relics": state.relics,
-			"units": state.units, "character_state": state.v3,
-			"choice": state.resolution.get("choice") if _pending_seat == seat_no and state.resolution is Dictionary else null,
-		},
-	}
+		cards.append(card)
+	return cards
 
 
 func _copy() -> CoopBattle:
@@ -460,6 +520,7 @@ func _copy() -> CoopBattle:
 	work._rng_state = _rng_state.duplicate(true)
 	work._ended = _ended.duplicate(true)
 	work._intent_targets = _intent_targets.duplicate()
+	work._random_targets = _random_targets
 	work._erosion_owners = _erosion_owners.duplicate()
 	work._pending_seat = _pending_seat
 	work._outcome = _outcome.duplicate()

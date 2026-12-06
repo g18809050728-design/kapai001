@@ -101,7 +101,7 @@ func _fit_contents() -> void:
 	if not is_instance_valid(_face):
 		return
 	var width := minf(size.x, custom_minimum_size.x)
-	var height := width * _face_ratio()
+	var height := _base_height if _face is CardFaceView and _face.battle_hand else width * _face_ratio()
 	if _relic:
 		height = maxf(height, _face.get_combined_minimum_size().y)
 	_face.position = Vector2((size.x - width) * .5, 0)

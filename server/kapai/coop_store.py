@@ -150,6 +150,7 @@ class Worker:
             if operation["command"]["action"] == "lobby.start":
                 operation["start"] = {
                     "match_id": str(uuid4()),
+                    "random_targets": True,
                     "seed": str(int.from_bytes(os.urandom(8), "big", signed=True)),
                 }
         with self.lock:

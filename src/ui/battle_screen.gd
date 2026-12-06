@@ -627,10 +627,10 @@ func _input(event: InputEvent) -> void:
 				_pointer_card = null
 				if card.disabled:
 					_show_disabled_card_feedback(card)
-				elif not _touch_pointer or event.position.distance_to(_pointer_start) < 14:
+				elif not _touch_pointer or event.position.distance_to(_pointer_start) < BattleCard.TOUCH_DRAG_DISTANCE:
 					_on_card_pressed(card_id)
 	elif event is InputEventMouseMotion and is_instance_valid(_pointer_card):
-		if not _dragging and event.position.distance_to(_pointer_start) > (14 if _touch_pointer else 10):
+		if not _dragging and event.position.distance_to(_pointer_start) > (BattleCard.TOUCH_DRAG_DISTANCE if _touch_pointer else BattleCard.MOUSE_DRAG_DISTANCE):
 			if not _pointer_card.disabled:
 				_begin_drag()
 			else:
@@ -867,7 +867,7 @@ func _update_hover_window() -> void:
 			_hover_render_key = render_key
 			_hover_highlight_terms = UiContentText.glossary_terms(glossary_text)
 			_hover_highlight_segments = UiContentText.highlight_segments(text, _hover_highlight_terms)
-			_render_rich_segments(_hover_rich_body, _hover_highlight_segments)
+			UiContentText.render_highlight_segments(_hover_rich_body, _hover_highlight_segments)
 			_hover_scroll.scroll_vertical = 0
 		var glossary_uid := str(target.get("uid", ""))
 		if glossary_uid != _glossary_uid:
@@ -878,7 +878,7 @@ func _update_hover_window() -> void:
 		if glossary_key != _glossary_render_key:
 			_glossary_render_key = glossary_key
 			_glossary_highlight_segments = UiContentText.glossary_segments(glossary_text, _hover_highlight_terms)
-			_render_rich_segments(_glossary_body, _glossary_highlight_segments)
+			UiContentText.render_highlight_segments(_glossary_body, _glossary_highlight_segments)
 		if _glossary_scroll.scroll_vertical != 0 and not _glossary_open:
 			_glossary_scroll.scroll_vertical = 0
 	else:
@@ -954,24 +954,6 @@ func _layout_hover_sections(width: float, height: float, factor: float, card_det
 	_hover_scroll.size = Vector2(content_width, maxf(40.0 * factor, body_bottom - content_top))
 	_hover_body.custom_minimum_size.x = _hover_scroll.size.x - 16
 	_hover_rich_body.custom_minimum_size.x = _hover_scroll.size.x - 16
-
-
-func _render_rich_segments(label: RichTextLabel, segments: Array) -> void:
-	label.clear()
-	for segment in segments:
-		var value := str(segment.get("text", ""))
-		if value.is_empty():
-			continue
-		if bool(segment.get("highlighted", false)):
-			label.push_color(UiStyle.TERM_HIGHLIGHT)
-			label.push_underline()
-			label.add_text(value)
-			label.pop()
-			label.pop()
-		else:
-			label.add_text(value)
-	label.reset_size()
-	label.update_minimum_size()
 
 
 func _toggle_glossary() -> void:
@@ -1600,10 +1582,7 @@ func _begin_drag() -> void:
 	}
 	_active_preview = _preview(_preview_draft)
 	_drag_ghost = BattleCard.new()
-	_drag_ghost.configure(_pointer_card.card_data, true)
-	_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_drag_ghost.z_index = 90
-	_drag_ghost.scale = Vector2.ONE * 0.85
+	_drag_ghost.configure_drag(_pointer_card.card_data)
 	_stage.add_child(_drag_ghost)
 	_pointer_card.modulate.a = 0.3
 	_apply_preview_gating()
@@ -1615,8 +1594,7 @@ func _begin_drag() -> void:
 func _move_drag(point: Vector2) -> void:
 	if is_instance_valid(_drag_ghost):
 		var local := _stage.get_global_transform_with_canvas().affine_inverse() * point
-		_drag_ghost.position = local - Vector2(84, 170)
-		_drag_ghost.modulate.a = 0.9
+		_drag_ghost.move_drag(local)
 
 
 func _target_at(point: Vector2) -> String:

@@ -13,7 +13,7 @@ import anyio
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from kapai.accounts import limited, session_user
@@ -70,7 +70,18 @@ class InviteRequest(BaseModel):
 class RoomSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     is_public: bool = False
+    room_name: str = Field(default="", max_length=24)
     password: SecretStr | None = Field(default=None, min_length=1, max_length=64)
+
+
+    @field_validator("room_name", mode="before")
+    @classmethod
+    def normalize_name(cls, value):
+        if not isinstance(value, str):
+            return value
+        if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+            raise ValueError("room_name must be a single line")
+        return value.strip()
 
 
 class CreateRequest(RoomSettings, InviteRequest):
@@ -134,7 +145,7 @@ def transaction(room_id):
 def room_row(db, room_id):
     room = one(db, """
         SELECT room_id, invite_code, state, rules_version, content_hash, journal_seq, checkpoint_seq,
-               next_alarm, is_public, password_hash, host_seat_no
+               next_alarm, is_public, password_hash, host_seat_no, room_name
         FROM coop_rooms WHERE room_id=:room FOR UPDATE
     """, room=room_id)
     if room is None:
@@ -210,7 +221,11 @@ def invite_reply(room, seat):
 
 
 def lobby_settings(room):
-    return {"is_public": bool(room["is_public"]), "has_password": room["password_hash"] is not None}
+    return {
+        "is_public": bool(room["is_public"]),
+        "has_password": room["password_hash"] is not None,
+        "room_name": room["room_name"],
+    }
 
 
 def with_lobby_settings(view, room):
@@ -270,10 +285,10 @@ def open_room(data, request, action):
             worker = worker_for(room_id)
             info = worker.call({"op": "info"})
             execute(db, """
-                INSERT INTO coop_rooms (room_id,invite_code,content_hash,rules_version,is_public,password_hash)
-                VALUES (:room,:invite,:hash,:version,:public,:password)
+                INSERT INTO coop_rooms (room_id,invite_code,content_hash,rules_version,is_public,password_hash,room_name)
+                VALUES (:room,:invite,:hash,:version,:public,:password,:name)
             """, room=room_id, invite=secrets.token_urlsafe(12), hash=info["content_hash"], version=info["rules_version"],
-                    public=data.is_public, password=room_passwords.hash(data.password.get_secret_value()) if data.password else None)
+                    public=data.is_public, name=data.room_name, password=room_passwords.hash(data.password.get_secret_value()) if data.password else None)
         room = room_row(db, room_id)
         if action == "join":
             existing = one(db, "SELECT seat_no FROM coop_members WHERE room_id=:room AND user_id=:user",
@@ -316,7 +331,7 @@ def list_public_rooms(request: Request):
     with engine.connect() as db:
         user_id = session_user(db, request)["user_id"]
         rows = execute(db, """
-            SELECT r.room_id, u.nickname AS host_name, r.password_hash IS NOT NULL AS has_password,
+            SELECT r.room_id, r.room_name, u.nickname AS host_name, r.password_hash IS NOT NULL AS has_password,
                    (SELECT COUNT(*) FROM coop_members m WHERE m.room_id=r.room_id) AS seats,
                    EXISTS(SELECT 1 FROM coop_members m WHERE m.room_id=r.room_id AND m.user_id=:user) AS joined
             FROM coop_rooms r
@@ -349,9 +364,14 @@ def update_room_settings(room_id: UUID, data: RoomSettings, request: Request):
         password = room["password_hash"]
         if "password" in data.model_fields_set:
             password = room_passwords.hash(data.password.get_secret_value()) if data.password else None
-        execute(db, "UPDATE coop_rooms SET is_public=:public,password_hash=:password,host_seat_no=:seat WHERE room_id=:room",
-                public=data.is_public, password=password, seat=seat, room=requested)
-        return {"room_id": requested, "is_public": data.is_public, "has_password": password is not None}
+        room_name = data.room_name if "room_name" in data.model_fields_set else room["room_name"]
+        execute(db, """
+            UPDATE coop_rooms SET is_public=:public,password_hash=:password,host_seat_no=:seat,room_name=:name
+            WHERE room_id=:room
+        """, public=data.is_public, password=password, seat=seat, name=room_name, room=requested)
+        db.info["coop_changed"] = True
+        room.update(is_public=data.is_public, password_hash=password, room_name=room_name)
+        return {"room_id": requested, **lobby_settings(room)}
 
 
 @router.get("/coop/rooms/{room_id}")
@@ -378,7 +398,7 @@ def list_rooms(request: Request):
     with engine.connect() as db:
         user_id = session_user(db, request)["user_id"]
         rows = execute(db, """
-            SELECT r.room_id,r.state,m.seat_no,r.updated_at FROM coop_rooms r
+            SELECT r.room_id,r.room_name,r.state,m.seat_no,r.updated_at FROM coop_rooms r
             JOIN coop_members m ON m.room_id=r.room_id WHERE m.user_id=:user AND r.state<>'closed'
             ORDER BY r.updated_at DESC LIMIT 50
         """, user=user_id).mappings()
@@ -400,15 +420,27 @@ def read_match(match_id: UUID, request: Request):
         return {**row, "result": json.loads(row["result"]), "detail": json.loads(row["detail"])}
 
 
-def stream_action(websocket, room_id, generation=None, message=None, disconnect_user=None, base_revision=-1):
+def stream_action(websocket, room_id, generation=None, message=None, disconnect_user=None, base_revision=-1, settings=None):
     with transaction(room_id) as db:
         if disconnect_user is None:
             user_id = session_user(db, websocket)["user_id"]
         else:
             user_id = disconnect_user
-        seat = require_member(db, room_id, user_id)
-        room = locked_room(db, room_id)
+        room = room_row(db, room_id)
+        if disconnect_user is not None and room["state"] == "closed":
+            return None, None
+        if generation is not None and disconnect_user is None and room["state"] == "closed":
+            return {"type": "receipt", "accepted": False, "error": "ROOM_CLOSED"}, None
+        try:
+            seat = require_member(db, room_id, user_id)
+        except HTTPException:
+            if disconnect_user is not None:
+                return None, None
+            if generation is not None:
+                return {"type": "receipt", "accepted": False, "error": "ROOM_REMOVED"}, None
+            raise
         worker = worker_for(room_id)
+        worker.recover(db, room)
         sequence = room["journal_seq"]
         now = timestamp()
         apply_due_alarm(db, room, user_id, now)
@@ -420,15 +452,23 @@ def stream_action(websocket, room_id, generation=None, message=None, disconnect_
         if generation is None:
             attached = worker.write(db, room, "attach", user_id)
             worker.checkpoint(db, room)
-            view = attached["snapshot"]
+            view = committed_view(room, user_id)
             view["write_generation"] = attached["generation"]
             return with_lobby_settings(view, room), user_id
         if message is not None and message.get("type") == "command" and isinstance(message.get("action"), str):
+            before_submit = room["journal_seq"]
             receipt = worker.write(
                 db, room, "submit", user_id, generation=generation, command=message, accepted_at_ms=now,
             )
-            leaving = receipt.get("accepted") and message["action"] == "lobby.leave"
-            if leaving:
+            action = message["action"]
+            leaving = receipt.get("accepted") and action in ("lobby.leave", "lobby.close")
+            if room["journal_seq"] != before_submit and action == "lobby.close":
+                execute(db, "DELETE FROM coop_members WHERE room_id=:room", room=room_id)
+                execute(db, "UPDATE coop_rooms SET host_seat_no=0 WHERE room_id=:room", room=room_id)
+            elif room["journal_seq"] != before_submit and action == "lobby.remove_offline":
+                execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat",
+                        room=room_id, seat=message["payload"]["seat_no"])
+            elif leaving:
                 execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat", room=room_id, seat=seat)
                 if seat == room["host_seat_no"]:
                     execute(db, """
@@ -438,7 +478,11 @@ def stream_action(websocket, room_id, generation=None, message=None, disconnect_
                     """, room=room_id)
             if room["journal_seq"] != sequence:
                 worker.checkpoint(db, room)
+            if leaving and action == "lobby.close":
+                receipt["close_reason"] = "ROOM_CLOSED"
             return receipt, None if leaving else {"revision": base_revision}
+        if room["state"] == "lobby" and settings != lobby_settings(room):
+            base_revision = -1
         status = worker.call({"op": "stream_view", "room_id": room_id, "account_id": user_id,
                               "generation": generation, "base_revision": base_revision})
         if not status["accepted"]:
@@ -496,7 +540,7 @@ async def room_stream(websocket: WebSocket, room_id: UUID):
         await websocket.accept()
         await websocket.send_json(initial)
         with watch_room(room) as changed:
-            await send_updates(websocket, room, generation, initial["revision"], changed)
+            await send_updates(websocket, room, generation, initial["revision"], changed, initial.get("settings"))
     except WebSocketDisconnect:
         pass
     except (HTTPException, SQLAlchemyError, Unavailable):
@@ -510,7 +554,7 @@ async def room_stream(websocket: WebSocket, room_id: UUID):
                 pass
 
 
-async def send_updates(websocket, room, generation, revision, changed):
+async def send_updates(websocket, room, generation, revision, changed, settings):
     loop = asyncio.get_running_loop()
     read = asyncio.create_task(websocket.receive_text())
     notified = asyncio.create_task(changed.wait())
@@ -552,7 +596,7 @@ async def send_updates(websocket, room, generation, revision, changed):
             session_check = loop.time() + SESSION_CHECK_SECONDS
             try:
                 base_revision = -1 if message is not None and message.get("type") == "snapshot" else revision
-                receipt, view = await dispatch_stream(websocket, room, generation, message, None, base_revision)
+                receipt, view = await dispatch_stream(websocket, room, generation, message, None, base_revision, settings)
             except (SQLAlchemyError, Unavailable) as error:
                 if str(error) == "VERSION_MISMATCH":
                     await websocket.close(code=1008, reason="VERSION_MISMATCH")
@@ -571,11 +615,12 @@ async def send_updates(websocket, room, generation, revision, changed):
             if receipt is not None:
                 await websocket.send_json(receipt)
             if view is None or (receipt and receipt.get("error") == "SEAT_TAKEN_OVER"):
-                await websocket.close(code=1008, reason=(receipt or {}).get("error") or "ROOM_LEFT")
+                await websocket.close(code=1008, reason=(receipt or {}).get("error") or (receipt or {}).get("close_reason", "ROOM_LEFT"))
                 break
-            if base_revision == -1 or view["revision"] != revision:
+            if base_revision == -1 or view["revision"] != revision or (view.get("type") == "room_snapshot" and view.get("settings") != settings):
                 await websocket.send_json(view)
                 revision = view["revision"]
+                settings = view.get("settings")
     finally:
         for pending in (read, notified):
             pending.cancel()

@@ -88,11 +88,12 @@ static func button_skin(button: Button, role: String = "secondary", dark: bool =
 	var selected := role == "selected"
 	var primary := role == "primary" or selected
 	var quiet := role == "quiet"
+	var danger := role == "danger"
 	button.set_meta("skin_role", role)
 	button.set_meta("skin_dark", dark)
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
-		var color := Color("655235") if primary else Color("293f4b")
+		var color := Color("633d38") if danger else (Color("655235") if primary else Color("293f4b"))
 		if selected:
 			color = Color("706043")
 		if state in ["hover", "hover_pressed"]:
@@ -101,7 +102,7 @@ static func button_skin(button: Button, role: String = "secondary", dark: bool =
 			color = color.darkened(.22)
 		if state == "disabled":
 			color = Color("25333b")
-		var border := BRASS if primary or state == "hover" else Color("657c85")
+		var border := Color("bd8170") if danger else (BRASS if primary or state == "hover" else Color("657c85"))
 		if state == "disabled":
 			border = Color("53636b")
 		var style: StyleBox = cut_surface(color, border)
@@ -134,7 +135,7 @@ static func compact_button(button: Button, font_size: int, min_width: float, hei
 		button.add_theme_stylebox_override(state, style)
 
 
-static func story_choice(button: Button) -> void:
+static func story_choice(button: Button, compact: bool = false) -> void:
 	# Keep the native text/UID/hit target for accessibility and existing commands.
 	# Child labels add the title/effect hierarchy without replacing the button.
 	if button.has_meta("story_choice"):
@@ -145,9 +146,9 @@ static func story_choice(button: Button) -> void:
 	copy.name = "StoryChoiceCopy"
 	copy.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for side in ["left", "right"]:
-		copy.add_theme_constant_override("margin_" + side, 20)
+		copy.add_theme_constant_override("margin_" + side, 9 if compact else 20)
 	for side in ["top", "bottom"]:
-		copy.add_theme_constant_override("margin_" + side, 9)
+		copy.add_theme_constant_override("margin_" + side, 6 if compact else 9)
 	button.add_child(copy)
 	copy.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var words := VBoxContainer.new()
@@ -161,7 +162,8 @@ static func story_choice(button: Button) -> void:
 		line.text = parts[index]
 		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		line.add_theme_font_size_override("font_size", roundi((17 if index == 0 else 14) * text_scale))
+		var pixels := (15 if index == 0 else 13) if compact else (17 if index == 0 else 14)
+		line.add_theme_font_size_override("font_size", roundi(pixels * (minf(text_scale, 1.25) if compact else text_scale)))
 		line.add_theme_color_override("font_color", Color("f3d38e") if index == 0 else CREAM)
 		line.add_theme_color_override("font_shadow_color", Color(0, 0, 0, .5))
 		line.add_theme_constant_override("shadow_offset_y", 1)
@@ -174,7 +176,7 @@ static func story_choice(button: Button) -> void:
 		var target := button_ref.get_ref() as Button
 		var content := copy_ref.get_ref() as Control
 		if is_instance_valid(target) and is_instance_valid(content):
-			var needed := maxf(64 * text_scale, content.get_combined_minimum_size().y)
+			var needed := maxf(44 if compact else 64 * text_scale, content.get_combined_minimum_size().y)
 			if absf(target.custom_minimum_size.y - needed) > .5:
 				target.custom_minimum_size.y = needed
 	copy.minimum_size_changed.connect(fit_copy)

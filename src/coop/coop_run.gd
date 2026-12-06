@@ -12,6 +12,7 @@ var _seats: Array[RunState] = []
 var _roster: Array[int] = []
 var _rng: Array[Dictionary] = []
 var _battle: CoopBattle
+var _random_targets := false
 var _serial := 1
 var _votes := {}
 var _confirmation := {}
@@ -32,7 +33,7 @@ func _init(catalog: ContentDB) -> void:
 
 
 static func start(
-	catalog: ContentDB, id: String, seed: String, roles: Array[String], roster: Array[int]
+	catalog: ContentDB, id: String, seed: String, roles: Array[String], roster: Array[int], random_targets: bool = true
 ) -> GameResult:
 	if (
 		not CoopProtocol.uuid(id) or roles.size() < CoopProtocol.MIN_SEATS
@@ -46,6 +47,7 @@ static func start(
 		previous = number
 	var run := CoopRun.new(catalog)
 	run.match_id = id
+	run._random_targets = random_targets
 	run._roster.assign(roster)
 	run._preview_secret = ("coop-preview:" + id + ":" + seed).sha256_text()
 	run._vote_seed = int(RandomSource.new("coop_vote:" + seed).export_state().streams.map.seed)
@@ -101,13 +103,13 @@ func expire(now: int) -> GameResult:
 	return GameResult.success(work) if result.ok else result
 
 
-func abandon() -> CoopRun:
+func abandon(reason: String = "coop_suspend_expired") -> CoopRun:
 	var work := _copy()
 	for index in _seats.size():
 		var state := _seats[index].copy_for_write()
 		if _battle != null:
 			state.vitality = int(_battle._seats[index].player.vitality)
-		_service._finalize(state, "abandoned", "coop_suspend_expired")
+		_service._finalize(state, "abandoned", reason)
 		work._seats[index] = state
 	work._battle = null
 	work._set_phase("settled")
@@ -224,7 +226,7 @@ func _enter_node(node_key: String) -> GameResult:
 		if index > 0 and not encounter_rng.is_empty() and step.rng_states.streams.map != encounter_rng:
 			return _error(&"COOP_MAP_DIVERGED")
 	if not inputs.is_empty():
-		var begun := CoopBattle.begin(_catalog, inputs)
+		var begun := CoopBattle.begin(_catalog, inputs, _random_targets)
 		if not begun.ok:
 			return begun
 		_battle = begun.data.battle
@@ -250,7 +252,7 @@ func _fight(index: int, action: String, payload: Dictionary) -> GameResult:
 	if not applied.ok:
 		return applied
 	_battle = applied.data.battle
-	_record_public_battle_events(applied.data.events)
+	_record_public_battle_events(applied.data.events, _roster[index])
 	var result := _battle.result_for_seat(index + 1)
 	if result.is_empty():
 		if _battle._shared.round_index != round_index:
@@ -269,10 +271,16 @@ func _fight(index: int, action: String, payload: Dictionary) -> GameResult:
 	return _advance()
 
 
-func _record_public_battle_events(events: Array[RuleEvent]) -> void:
+func _record_public_battle_events(events: Array[RuleEvent], acting_seat: int) -> void:
 	const fields := {
 		"completion_applied": ["shield_before", "shield_after", "work_before", "work_after"],
-		"pressure_applied": ["vitality_before", "vitality_after"],
+		"pressure_applied": ["vitality_before", "vitality_after", "relax_before", "relax_after"],
+		"card_played": ["definition_id"],
+		"relax_changed": ["before", "after"],
+		"focus_changed": ["before", "after"],
+		"vitality_changed": ["before", "after"],
+		"shield_changed": ["before", "after"],
+		"status_gained": ["status_definition_id", "amount"],
 		"task_summoned": ["definition_id", "phase_key", "work_remaining"],
 		"task_advanced": ["definition_id", "phase_key", "work_remaining"],
 		"ddl_ticked": ["before", "after"],
@@ -302,6 +310,10 @@ func _record_public_battle_events(events: Array[RuleEvent]) -> void:
 				data["target_seat_no"] = players[target]
 		if kind == "pressure_applied" and not data.has("target_seat_no"):
 			continue
+		if kind in ["relax_changed", "focus_changed", "vitality_changed"] and not data.has("target_seat_no"):
+			continue
+		if kind == "card_played":
+			data["seat_no"] = acting_seat
 		if kind == "seat_ended_action":
 			data["seat_no"] = _roster[int(event.data.seat_no) - 1]
 		_public_events.append({"type": kind, "source_id": source, "target_ids": targets, "data": data})
@@ -597,7 +609,7 @@ func _commit(index: int, step: RunStep) -> void:
 	_rng[index] = step.rng_states
 
 
-func view(seat_no: int) -> Dictionary:
+func view(seat_no: int, live: bool = true) -> Dictionary:
 	var index := seat_no - 1
 	var player := _seats[index]
 	var info := _catalog.get_info()
@@ -639,8 +651,10 @@ func view(seat_no: int) -> Dictionary:
 		"confirmed_seats": _confirmation.keys().map(func(i): return _roster[i]),
 		"care_targets": _care_targets.filter(func(no): return no != _roster[index]),
 		"care_results": _last_care.duplicate(true),
-		"battle": _battle_view(seat_no) if _battle != null else null,
+		"battle": _battle_view(seat_no, live) if _battle != null else null,
 	}
+	if live:
+		room_view["voted_seats"] = _votes.keys().map(func(i): return _roster[i])
 	return room_view
 
 
@@ -664,8 +678,8 @@ func _seat_view(index: int, player: RunState) -> Dictionary:
 	return cached.view.duplicate(true)
 
 
-func _battle_view(seat_no: int) -> Dictionary:
-	var battle := _battle.view(seat_no)
+func _battle_view(seat_no: int, live: bool) -> Dictionary:
+	var battle := _battle.view(seat_no, live)
 	for teammate: Dictionary in battle.team:
 		teammate.seat_no = _roster[teammate.seat_no - 1]
 	for task: Dictionary in battle.tasks:
@@ -687,6 +701,7 @@ func _copy() -> CoopRun:
 	work._roster.assign(_roster)
 	work._rng.assign(_rng)
 	work._battle = _battle
+	work._random_targets = _random_targets
 	work._serial = _serial
 	work._votes = _votes.duplicate()
 	work._confirmation = _confirmation.duplicate(true)

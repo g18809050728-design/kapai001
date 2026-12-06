@@ -97,6 +97,15 @@ def view(connection):
     raise AssertionError("no requested snapshot")
 
 
+def ready_view(connection):
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        state = view(connection)
+        if state["start_blocked"] == "":
+            return state
+    raise AssertionError(f"Lobby did not become ready: {state['start_blocked']}")
+
+
 class NetworkStream:
     def __init__(self, connection):
         self.connection = connection
@@ -227,13 +236,15 @@ def verify_directory():
         return result
 
     private = create()
-    locked = create(is_public=True, password=password)
+    locked = create(is_public=True, password=password, room_name="  复习小队  ")
     open_room = create(is_public=True)
+    assert listing(peer)[open_room["room_id"]]["room_name"] == ""
+    check(host.post(base + "/coop/rooms", json={"request_id": str(uuid4()), "room_name": "甲" * 25}), 422)
     locked_id = locked["room_id"]
     assert private["room_id"] not in listing(visitor)
     join(visitor, private["room_id"], 404, "ROOM_NOT_FOUND")
     entry = listing(peer)[locked_id]
-    assert entry == {"room_id": locked_id, "host_name": f"coop_{tag}_11", "has_password": True,
+    assert entry == {"room_id": locked_id, "host_name": f"coop_{tag}_11", "has_password": True, "room_name": "复习小队",
                      "joined": False, "seats": 1, "capacity": 4}
     assert join(visitor, open_room["room_id"])["seat_no"] == 2
     assert listing(visitor)[open_room["room_id"]]["joined"]
@@ -262,19 +273,122 @@ def verify_directory():
     with connected(host, ws_path) as first, connected(peer, ws_path) as second, connected(visitor, ws_path) as third:
         for ws in (first, second, third):
             ws.receive_json()
+        renamed = check(host.put(private_settings, json={"is_public": True, "room_name": "夜间自习"}))
+        assert renamed["room_name"] == "夜间自习"
+        assert second.receive_json()["settings"]["room_name"] == "夜间自习"
+        assert check(peer.get(base + "/me/coop/rooms"))["rooms"][0]["room_name"] == "夜间自习"
         command(first, view(first), "lobby.leave", {})
         entry = listing(visitor)[locked_id]
         assert entry["host_name"] == f"coop_{tag}_12" and entry["seats"] == 2
         for ws, role in ((second, "P01"), (third, "P04")):
             command(ws, view(ws), "lobby.set_character", {"character_id": role})
             command(ws, view(ws), "lobby.set_ready", {"ready": True})
-        command(second, view(second), "lobby.start", {})
+        command(second, ready_view(second), "lobby.start", {})
         assert locked_id not in listing(host)
         join(host, locked_id, 409, "ROOM_ALREADY_STARTED")
         assert check(peer.put(private_settings, json={"is_public": True}), 409)["detail"] == "ROOM_ALREADY_STARTED"
     for connection in (host, peer, visitor):
         connection.close()
     print("Directory, private and password joins, host changes, settings and started-room visibility passed")
+
+
+def verify_management():
+    host, _ = signup(21)
+    guest, _ = signup(22)
+
+    def create():
+        room = check(host.post(base + "/coop/rooms", json={"request_id": str(uuid4()), "is_public": True}), 201)
+        check(guest.post(base + "/coop/rooms/join", json={
+            "request_id": str(uuid4()), "invite_code": room["invite_code"],
+        }))
+        path = base + "/coop/rooms/" + room["room_id"]
+        return room, path, ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1"
+
+    room, path, ws_path = create()
+    with connected(host, ws_path) as a:
+        a.receive_json()
+        with connected(guest, ws_path) as b:
+            b.receive_json()
+            assert send_command(b, draft(view(b), "lobby.close", {}))["error"] == "HOST_REQUIRED"
+            assert send_command(a, draft(view(a), "lobby.remove_offline", {"seat_no": 2}))["error"] == "PLAYER_ONLINE"
+        deadline = monotonic() + 5
+        while (state := view(a))["seats"][1]["online"] and monotonic() < deadline:
+            sleep(.05)
+        removal = draft(state, "lobby.remove_offline", {"seat_no": 2})
+        assert send_command(a, removal)["accepted"]
+        check(guest.get(path), 404)
+        check(guest.post(base + "/coop/rooms/join", json={
+            "request_id": str(uuid4()), "invite_code": room["invite_code"],
+        }))
+        assert send_command(a, removal)["accepted"]
+        assert view(a)["seats"][1]["seat_no"] == 2
+        with connected(guest, ws_path) as b:
+            b.receive_json()
+            command(a, view(a), "lobby.close", {})
+            for _ in range(20):
+                if b.receive_json().get("error") == "ROOM_CLOSED":
+                    break
+            else:
+                raise AssertionError("guest did not receive room closure")
+        assert all(entry["room_id"] != room["room_id"] for entry in check(host.get(base + "/coop/lobby"))["rooms"])
+        assert check(guest.post(base + "/coop/rooms/join", json={
+            "request_id": str(uuid4()), "invite_code": room["invite_code"],
+        }), 409)["detail"] == "ROOM_CLOSED"
+
+    room, path, ws_path = create()
+    with connected(host, ws_path) as a:
+        a.receive_json()
+        with connected(guest, ws_path) as b:
+            b.receive_json()
+            for stream, role in ((a, "P01"), (b, "P04")):
+                command(stream, view(stream), "lobby.set_character", {"character_id": role})
+                command(stream, view(stream), "lobby.set_ready", {"ready": True})
+            command(a, ready_view(a), "lobby.start", {})
+            state = view(a)
+            node = state["reachable_node_ids"][0]
+            command(a, state, "route.vote", {"node_id": node})
+            command(b, view(b), "route.vote", {"node_id": node})
+            board = view(a)
+            other = view(b)["battle"]["personal"]["hand"]
+            shared = board["battle"]["team"][1]["hand"]
+            assert [card["definition_id"] for card in shared] == [card["definition_id"] for card in other]
+            assert all(card["card_id"] not in json.dumps(shared) for card in other)
+            assert "card_instance_id" not in json.dumps(shared) and "origin_card_id" not in json.dumps(shared)
+            assert send_command(b, draft(view(b), "room.abandon", {}))["error"] == "HOST_REQUIRED"
+            assert send_command(a, draft(board, "room.suspend_offline", {}))["error"] == "OFFLINE_REQUIRED"
+        deadline = monotonic() + 5
+        while (paused := view(a)).get("pause_reason") is None and monotonic() < deadline:
+            sleep(.05)
+        assert paused["pause_reason"] == "battle_disconnect"
+        command(a, paused, "room.suspend_offline", {})
+        held = view(a)
+        assert held["status"] == "suspended" and held["resume_blocked"]
+        assert send_command(a, draft(held, "room.resume", {}))["error"] == "PLAYERS_OFFLINE"
+        worker = worker_for(room["room_id"])
+        with worker.lock:
+            worker.close()
+        assert view(a) == held
+        with connected(guest, ws_path) as b:
+            ready = b.receive_json()
+            assert ready["status"] == "suspended" and not ready["resume_blocked"]
+            command(a, view(a), "room.resume", {})
+            restored = view(a)
+            assert restored["status"] == "running" and restored["battle"] == board["battle"]
+        deadline = monotonic() + 5
+        while (paused := view(a)).get("pause_reason") is None and monotonic() < deadline:
+            sleep(.05)
+        stop = draft(paused, "room.abandon", {})
+        assert send_command(a, stop)["accepted"]
+        result_path = base + "/me/coop/matches/" + paused["match_id"]
+        assert send_command(a, stop)["accepted"]
+        assert view(a)["status"] == "settled"
+        for index, account in enumerate((host, guest), start=1):
+            result = check(account.get(result_path))
+            assert result["status"] == "abandoned" and result["seat_no"] == index
+            assert result["detail"]["vitality"] == board["battle"]["team"][index - 1]["vitality"]
+    host.close()
+    guest.close()
+    print("Offline removal, room closure, live read-only hands, host suspension and settlement passed")
 
 
 def verify():
@@ -319,7 +433,7 @@ def verify():
         for ws, role in [(a, "P01"), (b, "P04")]:
             command(ws, view(ws), "lobby.set_character", {"character_id": role})
             command(ws, view(ws), "lobby.set_ready", {"ready": True})
-        command(a, view(a), "lobby.start", {})
+        command(a, ready_view(a), "lobby.start", {})
         opening = view(a)
         assert opening["phase"] == "route_vote"
         node = opening["reachable_node_ids"][0]
@@ -447,3 +561,4 @@ if __name__ == "__main__":
         verify_tls() if use_tls else verify()
         if not use_tls:
             verify_directory()
+        verify_management()

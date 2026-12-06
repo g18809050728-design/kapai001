@@ -56,13 +56,19 @@ notice.setAttribute('role', 'status');
 workspace.append(notice);
 
 const coarse = matchMedia('(pointer: coarse) and (hover: none)');
+const touchDevice = navigator.maxTouchPoints > 0;
+const handheld = /Android|iP(?:hone|ad|od)|Mobile/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && touchDevice);
+const compactTouchScreen = matchMedia('(any-pointer: coarse)').matches &&
+  Math.min(screen.width, screen.height) <= 600;
+const mobile = coarse.matches || (touchDevice && (handheld || compactTouchScreen));
 const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
 // Touch devices pay for every extra backing pixel in WebGL. Keep the mobile
 // canvas at a 1.5x cap so 844x390 uses about 0.74M pixels instead of 2.06M;
 // desktop keeps the sharper 2x cap.
-const renderScale = Math.min(coarse.matches ? 1.5 : 2, Math.max(1, devicePixelRatio));
+const renderScale = Math.min(mobile ? 1.5 : 2, Math.max(1, devicePixelRatio));
 window.kapaiRenderScale = renderScale;
-window.kapaiMobile = coarse.matches;
+window.kapaiMobile = mobile;
 const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const root = document.documentElement;
@@ -75,7 +81,7 @@ const supportsFullscreen = () => Boolean(
 let hasLandscapeSize = false;
 
 function resize() {
-  const portrait = coarse.matches && innerHeight > innerWidth;
+  const portrait = mobile && innerHeight > innerWidth;
   const wasPortrait = !rotate.hidden;
   rotate.hidden = !portrait;
   workspace.classList.toggle('game-portrait', portrait);
@@ -104,7 +110,7 @@ function updateFullscreenControls() {
   fullscreen.textContent = '全屏';
   fullscreen.setAttribute('aria-label', '进入全屏');
   const installed = standalone.matches || navigator.standalone === true;
-  controls.hidden = !coarse.matches || !showFullscreenEntry || active || installed;
+  controls.hidden = !mobile || !showFullscreenEntry || active || installed;
 }
 
 function fullscreenChanged() {
@@ -114,7 +120,7 @@ function fullscreenChanged() {
 }
 
 async function enterFullscreen() {
-  if (!coarse.matches || fullscreenElement()) return;
+  if (!mobile || fullscreenElement()) return;
   notice.hidden = true;
   try {
     if (!supportsFullscreen()) throw new Error('Fullscreen is unavailable');
@@ -146,7 +152,7 @@ function installFullscreenGesture() {
   }
 
   canvas.addEventListener('touchstart', event => {
-    if (!coarse.matches || replaying || fullscreenElement() || standalone.matches ||
+    if (!mobile || replaying || fullscreenElement() || standalone.matches ||
         navigator.standalone === true || !supportsFullscreen()) return;
     if (chord) {
       chord.valid = false;
@@ -235,7 +241,7 @@ function installKeyboardBar() {
   }
 
   frame.addEventListener('focusin', event => {
-    if (!coarse.matches || !event.target.matches('input, textarea')) return;
+    if (!mobile || !event.target.matches('input, textarea')) return;
     editing = event.target;
     editing.classList.add('game-keyboard-field');
     done.hidden = false;
@@ -260,7 +266,6 @@ fullscreen.addEventListener('click', enterFullscreen);
 document.addEventListener('fullscreenchange', fullscreenChanged);
 document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 standalone.addEventListener('change', fullscreenChanged);
-coarse.addEventListener('change', fullscreenChanged);
 new ResizeObserver(resize).observe(frame);
 installFullscreenGesture();
 installKeyboardBar();

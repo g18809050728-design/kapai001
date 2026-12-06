@@ -21,6 +21,7 @@ static func capture(room: CoopLobby, room_id: String, catalog: ContentDB) -> Dic
 	state["match"] = null
 	if run != null:
 		var run_state := _fields(run, RUN_FIELDS)
+		run_state["random_targets"] = run._random_targets
 		run_state["vote_stream"] = {"seed": str(run._vote_seed), "state": str(run._vote_state)}
 		run_state["runs"] = run._seats.map(func(seat):
 			return {"run": seat.to_dictionary(), "used_services": seat.coop_used_services}
@@ -83,6 +84,7 @@ static func _reload_run(data: Dictionary, catalog: ContentDB) -> GameResult:
 		or data.runs.size() != run._rng.size()
 	):
 		return RunCodec.corrupt(["coop checkpoint RNG or roster differs"])
+	run._random_targets = data.get("random_targets") == true
 	run._vote_seed = int(data.vote_stream.seed)
 	run._vote_state = int(data.vote_stream.state)
 	for index in data.runs.size():
@@ -101,6 +103,7 @@ static func _reload_run(data: Dictionary, catalog: ContentDB) -> GameResult:
 		for field in BATTLE_FIELDS:
 			if field != "_seats":
 				battle.set(field, data.battle[field])
+		battle._random_targets = run._random_targets
 		battle._seats.assign(data.battle._seats)
 		battle._ended = _numeric_keys(data.battle._ended)
 		var random_validation := RandomSource.new().restore_state(battle._rng_state)

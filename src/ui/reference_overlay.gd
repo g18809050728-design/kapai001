@@ -21,6 +21,10 @@ var _battle_only := true
 var _newest := true
 var _log_query := ""
 var _closing := false
+var _card_title := ""
+var _cards: Array = []
+var _card_detail: VBoxContainer
+var _reading_card: Dictionary = {}
 
 
 func configure(owner: UiPage, kind: String, snapshot: Dictionary, relic_id: String = "") -> void:
@@ -72,12 +76,13 @@ func configure(owner: UiPage, kind: String, snapshot: Dictionary, relic_id: Stri
 	column.add_child(heading)
 	_title = _label(heading, "", 25, Color("f1d59f"))
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title.visible = not UiStyle.web_touch
+	_title.visible = kind == "cards" or not UiStyle.web_touch
 	var tabs := heading if UiStyle.web_touch else HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 5 if UiStyle.web_touch else 8)
 	if not UiStyle.web_touch:
 		column.add_child(tabs)
-	for item in [["relics", "携带饰品", "relics"], ["rules", "规则帮助", "rules"], ["log", "战斗记录", "log"], ["info", "冒险信息", "info"]]:
+	var sections := [] if kind == "cards" else [["relics", "携带饰品", "relics"], ["rules", "规则帮助", "rules"], ["log", "战斗记录", "log"], ["info", "冒险信息", "info"]]
+	for item in sections:
 		var key: String = item[0]
 		var button := _button(tabs, item[1], func(): show_section(key))
 		button.name = "ReferenceTab_" + key
@@ -95,9 +100,94 @@ func configure(owner: UiPage, kind: String, snapshot: Dictionary, relic_id: Stri
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_body.add_theme_constant_override("separation", 10)
 	column.add_child(_body)
-	show_section(kind)
+	if kind != "cards":
+		show_section(kind)
 	_close.grab_focus()
 	tree_exiting.connect(_restore)
+
+
+func show_cards(title: String, cards: Array) -> void:
+	if title == _card_title and cards == _cards:
+		return
+	var selected := maxi(0, cards.find(_reading_card)) if title == _card_title else 0
+	_card_title = title
+	_cards = cards
+	_title.text = "%s · %d 张" % [title, cards.size()]
+	_title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	for child in _body.get_children():
+		_body.remove_child(child)
+		child.queue_free()
+	if cards.is_empty():
+		_label(_body, "当前没有卡牌。")
+		return
+	var row := HBoxContainer.new()
+	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 14)
+	_body.add_child(row)
+	var shelf := MobileScroll.TapScroll.new()
+	shelf.follow_focus = true
+	shelf.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shelf.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	shelf.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	row.add_child(shelf)
+	MobileScroll.prepare_node(shelf)
+	var grid := GridContainer.new()
+	var width := 88.0 if UiStyle.web_touch else 144.0
+	grid.columns = maxi(1, floori((page.size.x * .54 - 44) / (width + 10)))
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	shelf.add_child(grid)
+	_card_detail = _scroll(row)
+	var detail_scroll := _card_detail.get_parent() as ScrollContainer
+	detail_scroll.size_flags_stretch_ratio = .85
+	var buttons: Array[UiOfferCard] = []
+	for entry: Dictionary in cards:
+		var detail: Variant = entry.get("face", entry.get("detail"))
+		var face: Dictionary = detail.duplicate(true) if detail is Dictionary else {}
+		face.cost = entry.get("effective_cost", face.get("cost", 0))
+		face.vitality_cost = entry.get("effective_vitality_cost", face.get("vitality_cost", 0))
+		var card := UiOfferCard.new()
+		card.configure(str(entry.definition_id), face, UiStyle.label(str(entry.definition_id)), false, false, true)
+		card._caption.hide()
+		card._base_height = width * 1.46
+		card.custom_minimum_size = Vector2(width, card._base_height)
+		card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		grid.add_child(card)
+		MobileScroll.prepare_node(card)
+		buttons.append(card)
+		card.pressed.connect(func():
+			if shelf.allows_activation():
+				_reading_card = entry
+				_read_card(card, buttons))
+	_reading_card = cards[selected]
+	_read_card(buttons[selected], buttons)
+
+
+func _read_card(card: UiOfferCard, buttons: Array[UiOfferCard]) -> void:
+	for button in buttons:
+		button.selected = button == card
+		button.queue_redraw()
+	for child in _card_detail.get_children():
+		_card_detail.remove_child(child)
+		child.queue_free()
+	var rich := RichTextLabel.new()
+	rich.fit_content = true
+	rich.scroll_active = false
+	rich.add_theme_font_size_override("normal_font_size", roundi(16 * UiStyle.text_scale))
+	rich.add_theme_color_override("default_color", UiStyle.CREAM)
+	_label(_card_detail, card.text, 20, UiStyle.BRASS)
+	_card_detail.add_child(rich)
+	var glossary := UiContentText.describe_battle_card_glossary(card.detail)
+	var terms := UiContentText.glossary_terms(glossary)
+	UiContentText.render_highlight_segments(rich, UiContentText.highlight_segments(UiContentText.describe_battle_card(card.detail), terms))
+	if not glossary.is_empty():
+		var help := _label(_card_detail, glossary, 14, UiStyle.BRASS)
+		help.hide()
+		_button(_card_detail, "名词解释", func(): help.visible = not help.visible)
+		_card_detail.move_child(help, -1)
+	(_card_detail.get_parent() as ScrollContainer).set_deferred("scroll_vertical", 0)
 
 
 func _label(parent: Node, caption: String, pixels: int = 17, ink: Color = UiStyle.CREAM) -> Label:

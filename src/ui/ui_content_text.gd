@@ -149,6 +149,24 @@ static func highlight_segments(text: String, terms: Array) -> Array[Dictionary]:
 
 ## Highlight only the term name before the colon on each glossary line. The
 ## explanation after the colon stays plain so the eye can map term to text.
+static func render_highlight_segments(label: RichTextLabel, segments: Array) -> void:
+	label.clear()
+	for segment in segments:
+		var value := str(segment.get("text", ""))
+		if value.is_empty():
+			continue
+		if bool(segment.get("highlighted", false)):
+			label.push_color(UiStyle.TERM_HIGHLIGHT)
+			label.push_underline()
+			label.add_text(value)
+			label.pop()
+			label.pop()
+		else:
+			label.add_text(value)
+	label.reset_size()
+	label.update_minimum_size()
+
+
 static func glossary_segments(glossary_text: String, terms: Array) -> Array[Dictionary]:
 	var segments: Array[Dictionary] = []
 	var term_set: Dictionary = {}

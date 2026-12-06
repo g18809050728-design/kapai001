@@ -1094,7 +1094,7 @@ func _battle_view(
 	var tasks: Array = []
 	var intent_previews := engine.preview_enemy_intents(battle)
 	for task in battle.tasks:
-		var item := _task_view(task, status_catalog)
+		var item := BattleEngine.task_view(task, status_catalog)
 		item.merge(intent_previews.get(str(task.get("task_id", "")), {}), true)
 		item.intent_waiting = int(item.get("eligible_round", 1)) > battle.round_index
 		var intent: Dictionary = item.get("intent_snapshot", {})
@@ -1157,36 +1157,6 @@ func _character_info(battle: BattleState, character_id: String = "") -> Dictiona
 		"P02":
 			result.paper = battle.v3.get("paper", {}).duplicate(true)
 	return result
-
-
-func _task_view(task: Dictionary, catalog_override: ContentDB = null) -> Dictionary:
-	var view := task.duplicate(true)
-	var source := catalog_override if catalog_override != null else _catalog
-	if source == null:
-		return view
-	var definition := source.get_definition("task", str(task.get("definition_id", "")))
-	if not definition.ok:
-		return view
-	if bool(definition.data.get("taunt", false)):
-		view["taunt"] = true
-	var traits := {}
-	for key in [
-		"victory_required", "shield_persistent", "self_copy_every_round",
-		"self_copy_interval", "self_copy_work_percent", "draw_reduction",
-		"first_card_cost_bonus", "discard_on_first_card", "max_vitality_reduction",
-		"on_complete_effects",
-	]:
-		if definition.data.has(key):
-			traits[key] = definition.data[key]
-	view["traits"] = traits
-	var phases: Array = definition.data.get("phases", [])
-	view["phase_count"] = phases.size()
-	for index in phases.size():
-		if str(phases[index].get("phase_key", "")) == str(task.get("phase_key", "")):
-			view["phase_index"] = index + 1
-			view["intent_phase"] = phases[index]
-			break
-	return view
 
 
 func _card_view(battle: BattleState, card_id: String, engine_override: BattleEngine = null) -> Dictionary:

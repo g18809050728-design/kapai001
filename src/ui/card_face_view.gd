@@ -4,6 +4,7 @@ extends Control
 var model: Dictionary = {}
 var picked := false
 var unavailable := false
+var battle_hand := false
 
 func configure(value: Dictionary, selected: bool = false) -> void:
 	model = value
@@ -12,7 +13,7 @@ func configure(value: Dictionary, selected: bool = false) -> void:
 	queue_redraw()
 
 func _draw() -> void:
-	paint(self, Rect2(Vector2.ZERO, size), model, picked, unavailable)
+	paint(self, Rect2(Vector2.ZERO, size), model, picked, unavailable, 0, battle_hand)
 
 static func paint(canvas: Control, bounds: Rect2, data: Dictionary, selected: bool = false, disabled: bool = false, shortcut: int = 0, hand: bool = false) -> void:
 	if data.is_empty():
@@ -212,7 +213,7 @@ static func paint_category_badge(canvas: CanvasItem, category: String, center: V
 		"attack":
 			outline = [[38,1],[36,16],[22,30],[25,33],[21,37],[16,32],[8,40],[3,35],[11,27],[6,22],[10,18],[14,22],[28,8]]
 		"defense":
-			outline = [[3,7],[20,1],[37,7],[35,23],[29,33],[20,40],[11,33],[5,23]]
+			outline = [[1,5],[20,1],[39,5],[37,22],[31,32],[20,40],[9,32],[3,22]]
 		"field":
 			outline = [[20,1],[40,15],[36,19],[35,18],[35,39],[5,39],[5,18],[4,19],[0,15]]
 		"ability":
@@ -242,7 +243,7 @@ static func paint_category_badge(canvas: CanvasItem, category: String, center: V
 			_badge_line(canvas, center, radius, [[7,35],[13,29]], detail, 2.5)
 			_badge_line(canvas, center, radius, [[17,22],[29,10],[35,5]], Color(1,1,1,.55), 1.1)
 		"defense":
-			_badge_line(canvas, center, radius, [[8,10],[20,6],[32,10],[30,23],[25,31],[20,35],[15,31],[10,23],[8,10]], detail, 1.2)
+			_badge_line(canvas, center, radius, [[6,9],[20,5],[34,9],[32,22],[27,29],[20,35],[13,29],[8,22],[6,9]], Color("a9e3dc"), 1.4)
 		"field":
 			_badge_line(canvas, center, radius, [[5,17],[20,6],[35,17]], detail, 1.3)
 			_badge_line(canvas, center, radius, [[10,24],[10,32]], detail, 2.2)

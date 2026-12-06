@@ -1,6 +1,8 @@
 class_name UiRunToolbar
 extends Control
 
+signal menu_closed
+
 const HEIGHT := 60.0
 var page: UiPage
 var _options: Dictionary
@@ -20,6 +22,7 @@ var _relic_buttons: Dictionary = {}
 func configure(owner: UiPage, options: Dictionary) -> void:
 	page = owner
 	_options = options
+	var battle_hud := bool(options.get("battle", false)) or bool(options.get("battle_hud", false))
 	name = "RunTopBar"
 	set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	offset_bottom = HEIGHT
@@ -60,7 +63,7 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 	equipment.visible = not UiStyle.narrow_touch(page.size)
 	var relics: Array = page.view.get("relics", [])
 	var slot_limit := mini(3, int(page.view.get("relic_slots", 3)))
-	if UiStyle.web_touch and bool(options.get("battle", false)):
+	if UiStyle.web_touch and battle_hud:
 		slot_limit = relics.size() if page.size.x >= 760 else 0
 	for slot in range(0 if UiStyle.narrow_touch(page.size) else slot_limit):
 		var entry: Dictionary = {}
@@ -81,7 +84,7 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 	journey.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	journey.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	journey.tooltip_text = journey.text
-	if UiStyle.web_touch and bool(options.get("battle", false)):
+	if UiStyle.web_touch and battle_hud:
 		journey.name = "TurnDdlValue"
 		journey.text = "第 %s 回合    DDL %s" % [page.view.get("round_index", 0), page.view.get("ddl", 0)]
 		journey.add_theme_font_override("font", UiStyle.touch_reading_font())
@@ -95,7 +98,8 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 	row.add_child(navigation)
 	if bool(options.get("show_map", true)):
 		_main(navigation, "map", str(options.map_uid), "地图", -1, options.map_callback, "查看完整本学年地图 · M")
-	_main(navigation, "deck", str(options.deck_uid), "牌组", int(options.get("deck_count", 0)), options.deck_callback, "查看本局牌组、费用与完整效果 · D", bool(options.get("battle", false)))
+	if bool(options.get("show_deck", true)):
+		_main(navigation, "deck", str(options.deck_uid), "牌组", int(options.get("deck_count", 0)), options.deck_callback, "查看本局牌组、费用与完整效果 · D", bool(options.get("deck_as_pile", options.get("battle", false))))
 	_toggle = _main(navigation, "settings", str(options.toggle_uid), "菜单", -1, toggle_menu, "冒险菜单：记录、帮助、演出与进度 · F10 / Esc")
 	_build_menu()
 	resized.connect(_fit_menu)
@@ -192,6 +196,13 @@ func _build_menu() -> void:
 	_menu_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_menu_column.add_theme_constant_override("separation", 6)
 	scroll.add_child(_menu_column)
+	if _options.has("entries"):
+		if not UiStyle.web_touch:
+			_section(str(_options.get("menu_section", "冒险")))
+		for item: Dictionary in _options.entries:
+			_entry(item.uid, item.icon, item.title, item.hint, item.callback)
+		_menu.hide()
+		return
 	var info := _label(_menu_column, "%s · %s" % [UiStyle.label(str(page.view.get("character_id", ""))).split("·")[0], str({"normal": "标准难度", "relaxed": "宽松难度", "hard": "挑战难度"}.get(page.view.get("difficulty", ""), "当前冒险"))], 14, Color("c8b68e"))
 	info.name = "MenuRunInfo"
 	_section("查阅")
@@ -217,12 +228,14 @@ func _section(caption: String) -> void:
 
 func _entry(uid: String, kind: String, title: String, hint: String, callback: Callable = Callable(), draft: Dictionary = {}, key: int = 0, shortcut: String = "") -> void:
 	var keep_open := kind in ["speed", "animation"]
+	var compact := UiStyle.web_touch and _options.has("entries")
+	var spacing_scale := minf(UiStyle.text_scale, 1.25) if compact else UiStyle.text_scale
 	var button := page.add_button(_menu_column, uid, title, draft, func():
 		if not keep_open:
 			close_menu()
 		if callback.is_valid():
 			callback.call())
-	button.custom_minimum_size = Vector2(0, 74 * UiStyle.text_scale)
+	button.custom_minimum_size = Vector2(0, (54 if compact else 74) * spacing_scale)
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	button.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -232,22 +245,22 @@ func _entry(uid: String, kind: String, title: String, hint: String, callback: Ca
 	button.add_theme_constant_override("h_separation", 14)
 	button.set_meta("menu_title", title)
 	var skin := UiStyle.surface(Color("293f4c"), Color("50646b"), 3)
-	skin.set_content_margin_all(12)
+	skin.set_content_margin_all(8 if compact else 12)
 	button.add_theme_stylebox_override("normal", skin)
 	var hover := skin.duplicate() as StyleBoxFlat
 	hover.bg_color = Color("3e5360")
 	hover.border_color = Color("bcb08b")
 	button.add_theme_stylebox_override("hover", hover)
-	var caption := _label(button, title, 17)
+	var caption := _label(button, title, 15 if compact else 17)
 	caption.name = "MenuCaption"
-	caption.position = Vector2(48, 8 * UiStyle.text_scale)
+	caption.position = Vector2(48, (4 if compact else 8) * spacing_scale)
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var explanation := _label(button, hint, 12, Color("bdc8bd"))
 	explanation.name = "MenuHint"
 	explanation.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	explanation.offset_left = 48
 	explanation.offset_right = -10
-	explanation.offset_top = -29 * UiStyle.text_scale
+	explanation.offset_top = (-20 if compact else -29) * spacing_scale
 	explanation.autowrap_mode = TextServer.AUTOWRAP_OFF
 	explanation.clip_text = true
 	explanation.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -274,6 +287,13 @@ func refresh_presentation() -> void:
 		if is_instance_valid(button):
 			(button.get_node("MenuValue") as Label).text = entry[1]
 			button.tooltip_text = str(button.get_meta("navigation_hint", "")) + " · 当前" + str(entry[1])
+
+
+func update_resources(vitality: int, maximum: int, money: int) -> void:
+	var hp := find_child("TopVitality", true, false) as Label
+	hp.text = "♥ %d/%d" % [vitality, maximum]
+	hp.tooltip_text = "精力 %d / %d" % [vitality, maximum]
+	(find_child("TopMoney", true, false) as Label).text = "◉ %d" % money
 
 
 func is_menu_open() -> bool:
@@ -329,6 +349,8 @@ func close_menu(restore_focus: bool = true) -> void:
 	_toggle.queue_redraw()
 	if restore_focus and is_instance_valid(_return_focus) and _return_focus.is_inside_tree():
 		_return_focus.grab_focus()
+	if restore_focus:
+		menu_closed.emit()
 
 
 func _fit_menu() -> void:

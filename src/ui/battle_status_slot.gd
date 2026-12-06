@@ -32,10 +32,12 @@ const NEGATIVES := [
 var entry: Dictionary
 var _accent := Color("a8edd7")
 var _counter_style: StyleBoxFlat
+var _icon_edge := 44.0
 
 
-func configure(value: Dictionary, edge: float) -> void:
+func configure(value: Dictionary, edge: float, icon_edge: float = 0.0) -> void:
 	entry = value
+	_icon_edge = icon_edge if icon_edge > 0 else edge
 	text = str(entry.title)
 	accessibility_description = str(entry.body)
 	custom_minimum_size = Vector2(edge, edge)
@@ -67,7 +69,7 @@ func configure(value: Dictionary, edge: float) -> void:
 
 func _draw() -> void:
 	var center := size * .5
-	var radius := size.y * .39
+	var radius := minf(size.y, _icon_edge) * .39
 	draw_circle(center + Vector2(0, 2), radius, Color("0a131c"), true, -1, true)
 	draw_circle(center, radius, Color("172936"), true, -1, true)
 	draw_circle(center, radius, _accent.darkened(.25), false, maxf(1.3, size.y * .035), true)

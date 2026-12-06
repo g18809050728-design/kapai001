@@ -205,19 +205,19 @@
             if (!current()) return;
             const notice = { room_id: roomId, invite_code: invite };
             coopEvent('opening', notice);
+            let retries = 0;
             const connect = () => {
                 if (!current()) return;
                 const url = new URL(api + roomPath + '/stream?protocol_version=1', location.href);
                 url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const socket = new WebSocket(url);
                 coopSocket = socket;
-                let received = false;
                 socket.onmessage = event => {
                     if (!current() || coopSocket !== socket) return;
                     const message = JSON.parse(event.data);
                     if (message.type === 'room_snapshot' || message.type === 'room_update') {
                         message.clock_offset_ms = coopServerClock;
-                        received = true;
+                        retries = 0;
                     }
                     if (message.type === 'receipt' && message.command_id === coopPending?.command_id &&
                         message.error !== 'TEMPORARILY_UNAVAILABLE') coopPending = undefined;
@@ -226,19 +226,31 @@
                 socket.onclose = async event => {
                     if (!current() || coopSocket !== socket) return;
                     coopSocket = undefined;
-                    if (event.reason === 'ROOM_LEFT') {
-                        void openCoop(flags.coop_lobby ? 'lobby' : 'list');
+                    if (['ROOM_LEFT', 'ROOM_CLOSED', 'ROOM_REMOVED'].includes(event.reason)) {
+                        coopPending = undefined;
+                        coopEvent('room_exit', event.reason);
                         return;
                     }
-                    if (event.code === 1008 || event.code === 1002 || !received) {
-                        let error = event.reason || (received ? 'SEAT_TAKEN_OVER' : 'TEMPORARILY_UNAVAILABLE');
-                        try { await request(roomPath); }
-                        catch (failure) { error = failure.message; }
-                        if (current()) coopError(error);
-                        return;
+                    if (event.code === 1008 || event.code === 1002 || retries === 3) {
+                        let error = event.reason;
+                        if (!error) {
+                            try { await request(roomPath); }
+                            catch (failure) { error = failure.message; }
+                        }
+                        if (!current() || coopSocket) return;
+                        if (error === 'NOT_ROOM_MEMBER') {
+                            coopPending = undefined;
+                            coopEvent('room_exit', 'ROOM_REMOVED');
+                            return;
+                        }
+                        if (error || event.code === 1002) {
+                            coopError(error || 'VERSION_MISMATCH');
+                            return;
+                        }
                     }
                     coopEvent('reconnecting', notice);
-                    setTimeout(() => { if (current() && !coopSocket) connect(); }, 1000);
+                    const delay = 1000 * 2 ** Math.min(retries++, 3);
+                    setTimeout(() => { if (current() && !coopSocket) connect(); }, delay);
                 };
             };
             coopSocket?.close();

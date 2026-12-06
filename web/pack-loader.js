@@ -48,7 +48,8 @@ const KapaiWebPack = (() => {
             }
         }
         onProgress(0, total);
-        await Promise.all([download(), download(), download()]);
+        if (window.kapaiMobile) await download();
+        else await Promise.all([download(), download(), download()]);
         return { pack, cache };
     }
 
@@ -63,10 +64,13 @@ const KapaiWebPack = (() => {
     return {
         async start(engine, config, assets, { onProgress }) {
             // Keep the original pack name inside Godot's virtual filesystem.
-            const [, { pack, cache }] = await Promise.all([
-                engine.init(assets.engine),
-                loadPack(assets.chunks, onProgress),
-            ]);
+            if (document.readyState === 'loading') {
+                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+            }
+            const init = engine.init(assets.engine);
+            // Avoid keeping the complete pack in memory while a phone compiles WebAssembly.
+            if (window.kapaiMobile) await init;
+            const [, { pack, cache }] = await Promise.all([init, loadPack(assets.chunks, onProgress)]);
             await engine.preloadFile(pack.buffer, 'index.pck');
             await engine.start({ args: ['--main-pack', 'index.pck', ...config.args] });
             void removeOldChunks(cache, assets.chunks).catch(() => {});

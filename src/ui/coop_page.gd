@@ -14,7 +14,7 @@ const ERRORS := {
 	"ROOM_FULL": "邀请房的四个席位已满。", "ROOM_NOT_FOUND": "没有找到这个邀请房。",
 	"NOT_ROOM_MEMBER": "此账号已离开邀请房。", "ROOM_ALREADY_STARTED": "该局已开局，仅原席位可返回。",
 	"INVALID_INVITE": "邀请码无效或房间已关闭。", "COOP_CREATE_DISABLED": "新建房间已暂停。",
-	"NOT_ENOUGH_PLAYERS": "至少需要两人。", "HOST_REQUIRED": "由房主开始。",
+	"NOT_ENOUGH_PLAYERS": "至少需要两人。", "HOST_REQUIRED": "仅房主可以执行此操作。",
 	"PLAYERS_NOT_READY": "等待全员在线并准备。", "ROOM_SUSPENDED": "对局暂停，等待队友返回。",
 	"PLAYERS_OFFLINE": "仍有可以行动的队友离线。", "DEADLINE_ELAPSED": "本次选择已截止。",
 	"SEAT_TAKEN_OVER": "这个席位已在另一设备打开。", "VERSION_MISMATCH": "此房间需要匹配的游戏版本。",
@@ -23,7 +23,9 @@ const ERRORS := {
 	"ALREADY_CONFIRMED": "你已完成本次选择。", "TEMPORARILY_UNAVAILABLE": "连接暂时不可用，请重试。",
 	"login_required": "登录已过期，请返回主菜单重新登录。",
 	"ROOM_PASSWORD_REQUIRED": "此房间需要密码。", "ROOM_PASSWORD_INCORRECT": "房间密码不正确。",
-	"ROOM_CLOSED": "房间已关闭。", "rate_limited": "尝试次数过多，请稍后重试。",
+	"ROOM_CLOSED": "房间已由房主关闭。", "ROOM_REMOVED": "房主已移除你的离线席位。",
+	"PLAYER_ONLINE": "这位队友已重连。", "OFFLINE_REQUIRED": "当前没有需要处理的离线席位，或本局已挂起。",
+	"rate_limited": "尝试次数过多，请稍后重试。",
 	"invalid_input": "请检查填写的内容。",
 }
 const ROOM_STATES := {"lobby": "邀请房", "running": "进行中", "suspended": "已挂起", "settled": "已结算"}
@@ -36,6 +38,8 @@ var _lobby_tab := "lobby"
 var _form := ""
 var _join_target: Dictionary = {}
 var _room_password := ""
+var _room_name := ""
+var _room_name_input: LineEdit
 var _form_public := false
 var _remove_password := false
 var _request_pending := false
@@ -54,9 +58,16 @@ var _size := Vector2.ZERO
 var _initial_list := true
 var _route: UiRouteCanvas
 var _battle: Control
+var _battle_transition := false
 var _rail: SpireTopRail
+var _toolbar: UiRunToolbar
 var _events: Array = []
 var _result_notice := ""
+var _exit_notice := ""
+var _management_confirm: AcceptDialog
+var _card_source := ""
+var _hand_seat := 0
+var _map_overlay: UiRouteOverlay
 
 
 func _ready() -> void:
@@ -93,7 +104,8 @@ func receive(response: Dictionary) -> void:
 			_sending = false
 			_request_pending = false
 			_awaiting_receipt = false
-			_notice = ""
+			_notice = _exit_notice
+			_exit_notice = ""
 			_receipt_revision = -1
 			_clear_form()
 			if kind == "lobby":
@@ -122,7 +134,7 @@ func receive(response: Dictionary) -> void:
 				_notice = ""
 			_connection = "online"
 			room = data
-			if _form == "settings" and room.get("status") != "lobby":
+			if _form in ["settings", "manage"] and (room.get("status") != "lobby" or not _is_host()):
 				_clear_form()
 			_events = data.get("events", [])
 			_apply_public_results()
@@ -131,9 +143,13 @@ func receive(response: Dictionary) -> void:
 			_request_pending = false
 			_sending = false
 			if room.get("room_id") == data.room_id:
-				room["settings"] = {"is_public": data.is_public, "has_password": data.has_password}
+				room["settings"] = {"is_public": data.is_public, "has_password": data.has_password, "room_name": data.get("room_name", "")}
 				_notice = "房间设置已保存。"
 			_clear_form()
+		"room_exit":
+			_exit_notice = error_text(str(data)) if data != "ROOM_LEFT" else ""
+			_back_to_rooms()
+			return
 		"lobby_error":
 			_request_pending = false
 			_sending = false
@@ -176,79 +192,92 @@ func _draw_page() -> void:
 	var focused := get_viewport().gui_get_focus_owner()
 	var uid := str(focused.get_meta("uid", "")) if is_instance_valid(focused) and is_ancestor_of(focused) else ""
 	var invite_caret := _invite_input.caret_column if is_instance_valid(_invite_input) and focused == _invite_input else -1
+	var name_caret := _room_name_input.caret_column if is_instance_valid(_room_name_input) and focused == _room_name_input else -1
 	var phase := str(room.get("phase", ""))
 	var lobby_header := phase.is_empty()
-	if phase != "battle" or room.get("pause_reason") != null:
+	if _battle_transition:
+		return
+	if phase != "battle" and is_instance_valid(_battle):
+		var speed := float(_battle._preferences.get("animation_speed", 1))
+		if not _battle._preferences.get("reduced_motion", false) and speed > 0 \
+				and _events.any(func(event): return event.type == "battle_finished"):
+			_battle_transition = true
+			_battle.show_final_events(_events)
+			_events = []
+			get_tree().create_timer(.55 / maxf(1, speed)).timeout.connect(func():
+				_battle_transition = false
+				_draw_page())
+			return
 		_battle = null
 	var title := str(PHASE_TITLES.get(phase, "联机游戏"))
 	if room.get("status") == "lobby":
-		title = "公开房间" if _dict(room.get("settings")).get("is_public", false) else "邀请房"
-	if phase == "route_vote":
-		title += " · " + str(_dict(room.get("map")).get("title", "第 %d 学年" % int(room.get("year", 1))))
+		var settings := _dict(room.get("settings"))
+		title = str(settings.get("room_name", ""))
+		if title.is_empty():
+			title = "公开房间" if settings.get("is_public", false) else "邀请房"
 	view.run_id = room.get("room_id", "")
 	view.current_node_id = room.get("current_node_id", _form if not _form.is_empty() else _lobby_tab)
-	var battle_active := phase == "battle" and room.get("pause_reason") == null
+	var battle_active := phase == "battle"
 	if battle_active and is_instance_valid(_battle) and not _battle.is_queued_for_deletion():
-		_battle.update_board(room, view.get("presentation", {}), _events, actions_enabled())
+		_refresh_run_toolbar(phase)
+		_battle.update_board(room, view.get("presentation", {}), _events, actions_enabled() and room.get("pause_reason") == null)
 		_events = []
 		_refresh_header()
+		_refresh_card_browser()
 		return
 
-	reset_page("" if battle_active or lobby_header else title, "", true)
+	reset_page("", "", true)
 	_invite_input = null
+	_room_name_input = null
 	_scroll.follow_focus = true
 	_add_scene(phase)
+	_toolbar = null
 	_rail = SpireTopRail.new()
 	_rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rail.z_index = -1
 	add_child(_rail)
-	if header.get_child_count() > 0:
-		var heading := header.get_child(0) as Label
-		if heading:
-			heading.add_theme_color_override("font_color", UiStyle.CREAM)
-			heading.add_theme_font_override("font", UiStyle.title_font())
-	var controls := add_row(header)
-	var home := _button(controls, "coop:menu", "主菜单", func(): transport_requested.emit("close", ""))
 	if lobby_header:
+		var controls := add_row(header)
+		var home := _button(controls, "coop:menu", "主菜单", func(): transport_requested.emit("close", ""))
 		home.autowrap_mode = TextServer.AUTOWRAP_OFF
 		home.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		var heading := add_text(controls, title, 25, UiStyle.CREAM)
+		if UiStyle.web_touch:
+			heading.add_theme_font_size_override("font_size", roundi(20 * minf(UiStyle.text_scale, 1.25)))
 		heading.add_theme_font_override("font", UiStyle.title_font())
 		heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		heading.autowrap_mode = TextServer.AUTOWRAP_OFF
+		heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		heading.tooltip_text = title
 		var margin := body.get_parent() as MarginContainer
 		var inset := maxi(12, roundi((size.x - 1060) / 2.0))
 		for side in ["left", "right"]:
 			margin.add_theme_constant_override("margin_" + side, inset)
-	if not _room_id.is_empty():
-		var rooms := _button(controls, "coop:rooms", "组队大厅" if view.get("coop_lobby", false) else "房间列表", _back_to_rooms)
-		if lobby_header:
+		if UiStyle.web_touch:
+			margin.add_theme_constant_override("margin_top", 6)
+			margin.add_theme_constant_override("margin_bottom", 6)
+			body.add_theme_constant_override("separation", 6)
+		if not _room_id.is_empty():
+			var rooms := _button(controls, "coop:rooms", "组队大厅" if view.get("coop_lobby", false) else "房间列表", _back_to_rooms)
 			rooms.autowrap_mode = TextServer.AUTOWRAP_OFF
 			rooms.size_flags_horizontal = Control.SIZE_SHRINK_END
-		if _connection == "offline":
-			_button(controls, "coop:reconnect", "重连原席位", func(): _request("open", _room_id))
-	if phase != "" and phase != "settled":
-		_button(controls, "coop:deck", "我的牌组", _show_deck)
-		if phase != "route_vote" and not _array(room.get("route_nodes")).is_empty():
-			_button(controls, "coop:map", "地图", _show_map)
-		if room.get("status") == "running" and room.get("pause_reason") == null:
-			var confirmed := _array(room.get("suspend_confirmed_seats"))
-			_action(controls, "coop:suspend", "挂起 %d/%d" % [confirmed.size(), _array(room.seats).size()],
-				"room.suspend_confirm", {}, not confirmed.has(room.seat_no), "等待全员确认挂起")
+			if _connection == "offline":
+				_button(controls, "coop:reconnect", "重连原席位", func(): _request("open", _room_id))
+	else:
+		_draw_run_toolbar(phase)
 	_status = add_text(header, "", 14, UiStyle.BRASS)
 	_status.hide()
 	_deadline = add_text(header, "", 14, UiStyle.CREAM)
 	_deadline.hide()
 	_refresh_header()
-	if not _form.is_empty():
+	if _form == "manage":
+		_draw_lobby_management()
+	elif not _form.is_empty():
 		_draw_lobby_form()
 	elif room.is_empty():
 		_draw_rooms()
 	elif room.status == "lobby":
 		_draw_lobby()
-	elif room.get("pause_reason") != null:
-		_draw_pause()
-	elif phase == "route_vote":
-		_draw_map()
 	elif battle_active:
 		_battle = BattleView.new()
 		_battle.coop = self
@@ -256,8 +285,12 @@ func _draw_page() -> void:
 		add_child(_battle)
 		_battle.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_layout_regions()
-		_battle.update_board(room, view.get("presentation", {}), _events, actions_enabled())
+		_battle.update_board(room, view.get("presentation", {}), _events, actions_enabled() and room.get("pause_reason") == null)
 		_events = []
+	elif room.get("pause_reason") != null:
+		_draw_pause()
+	elif phase == "route_vote":
+		_draw_map()
 	elif phase == "settled":
 		_draw_result()
 	else:
@@ -265,21 +298,90 @@ func _draw_page() -> void:
 	if invite_caret >= 0 and is_instance_valid(_invite_input):
 		_invite_input.grab_focus()
 		_invite_input.caret_column = invite_caret
+	elif name_caret >= 0 and is_instance_valid(_room_name_input):
+		_room_name_input.grab_focus()
+		_room_name_input.caret_column = name_caret
 	elif _buttons.has(uid):
 		_focus.call_deferred(uid, _render_generation)
-	elif uid.is_empty() and not UiStyle.web_touch and is_instance_valid(_buttons.get("coop:menu")):
-		_focus.call_deferred("coop:menu", _render_generation)
+	elif not UiStyle.web_touch:
+		_focus.call_deferred("coop:menu" if lobby_header else "coop:options", _render_generation)
+
+
+func _draw_run_toolbar(phase: String) -> void:
+	var entries := [
+		{"uid": "coop:reconnect", "icon": "info", "title": "重连原席位", "hint": "重新连接同一个房间", "callback": func(): _request("open", _room_id)},
+		{"uid": "coop:suspend", "icon": "save", "title": "提议挂起", "hint": "全员同意后保存本局，可从我的房间继续", "callback": func(): command("room.suspend_confirm", {})},
+		{"uid": "coop:suspend_offline", "icon": "save", "title": "保存并挂起", "hint": "保留当前进度，等待离线队友", "callback": func(): _confirm_management("room.suspend_offline")},
+		{"uid": "coop:abandon", "icon": "menu", "title": "结束本局", "hint": "为全队结算为已放弃", "callback": func(): _confirm_management("room.abandon")},
+		{"uid": "coop:rooms", "icon": "info", "title": "返回组队大厅", "hint": "保留席位，可从我的房间继续", "callback": _back_to_rooms},
+		{"uid": "coop:menu", "icon": "menu", "title": "返回主菜单", "hint": "保留联机席位", "callback": func(): transport_requested.emit("close", "")},
+	]
+	view.relics = _array(personal().get("relics"))
+	view.character_id = personal().get("character_id", "")
+	view.relic_slots = personal().get("relic_slots", 3)
+	_toolbar = UiRunToolbar.new()
+	add_child(_toolbar)
+	_toolbar.configure(self, {
+		"menu_section": "联机房间", "entries": entries, "deck_as_pile": false,
+		"battle_hud": phase == "battle",
+		"show_map": phase != "route_vote" and not _array(room.get("route_nodes")).is_empty(),
+		"show_deck": phase != "battle",
+		"relics_uid": "coop:relics", "relics_count": view.relics.size(), "relics_callback": _open_reference.bind("relics"),
+		"map_uid": "coop:map", "map_callback": _show_map,
+		"deck_uid": "coop:deck", "deck_count": _array(personal().get("cards")).size(), "deck_callback": _show_deck,
+		"toggle_uid": "coop:options", "close_uid": "coop:close_options", "help_uid": "coop:options",
+	})
+	if phase == "battle":
+		_toolbar.menu_closed.connect(func(): _draw_page.call_deferred())
+	_refresh_run_toolbar(phase)
+
+
+func _refresh_run_toolbar(phase: String) -> void:
+	var data := personal()
+	var board := _dict(room.get("battle"))
+	var player := _dict(_dict(board.get("personal")).get("player")) if phase == "battle" else data
+	_toolbar.update_resources(int(player.get("vitality", 0)), int(player.get("max_vitality", 0)), int(data.get("money", 0)))
+	var journey := _toolbar.find_child("TurnDdlValue" if UiStyle.web_touch and phase == "battle" else "TopJourney", true, false) as Label
+	journey.text = "第 %d 学年 · %s" % [int(room.get("year", 1)), PHASE_TITLES.get(phase, "联机游戏")]
+	if phase == "route_vote":
+		journey.text = str(_dict(room.get("map")).get("title", journey.text))
+	if UiStyle.web_touch and phase == "battle":
+		journey.text = "第 %d 回合    DDL %d" % [int(board.round_index), int(board.ddl)]
+		journey.add_theme_color_override("font_color", Color("ffb59f") if int(board.ddl) <= 3 else Color("fff1cf"))
+	journey.tooltip_text = journey.text
+	var offline := not offline_names().is_empty()
+	var running: bool = room.status in ["running", "suspended"]
+	var paused := room.get("pause_reason") != null
+	var votes := _array(room.get("suspend_confirmed_seats"))
+	var suspend: Button = _buttons["coop:suspend"]
+	(suspend.get_node("MenuCaption") as Label).text = "提议挂起  %d/%d" % [votes.size(), room.seats.size()]
+	for item in [
+		["coop:suspend", running and not paused and not offline, not votes.has(room.seat_no)],
+		["coop:suspend_offline", running and _is_host() and offline and room.get("pause_reason") != "manual", true],
+		["coop:abandon", running and _is_host(), true],
+		["coop:reconnect", _connection == "offline", true],
+	]:
+		var button: Button = _buttons[item[0]]
+		button.visible = item[1]
+		button.disabled = not item[2] or (_connection != "offline" and not actions_enabled())
 
 
 func _layout_regions() -> void:
 	super._layout_regions()
+	if is_instance_valid(_toolbar):
+		header.offset_top = UiRunToolbar.HEIGHT
+		header.offset_bottom = UiRunToolbar.HEIGHT + header.get_combined_minimum_size().y
+		_scroll.offset_top = header.offset_bottom + 4
+		if is_instance_valid(_rail):
+			_rail.hide()
 	if is_instance_valid(_rail):
 		_rail.size = Vector2(size.x, _scroll.offset_top + 5)
 	if is_instance_valid(_battle):
-		_battle.offset_left = 14
-		_battle.offset_right = -14
+		var inset := BattleView.TOUCH_INSET if UiStyle.web_touch else 14
+		_battle.offset_left = inset
+		_battle.offset_right = -inset
 		_battle.offset_top = _scroll.offset_top
-		_battle.offset_bottom = -8
+		_battle.offset_bottom = -4 if UiStyle.web_touch else -8
 
 
 func _focus(uid: String, generation: int) -> void:
@@ -288,9 +390,13 @@ func _focus(uid: String, generation: int) -> void:
 
 
 func _refresh_header() -> void:
+	var status_visible := _status.visible
+	var deadline_visible := _deadline.visible
 	_status.text = _notice if not _notice.is_empty() else _result_notice
 	_status.visible = not _status.text.is_empty()
 	_update_clock()
+	if _status.visible != status_visible or _deadline.visible != deadline_visible:
+		_layout_regions()
 
 
 func _update_clock() -> void:
@@ -342,12 +448,13 @@ func _draw_rooms() -> void:
 		else:
 			_draw_my_rooms()
 		return
-	var panels: Container = add_row(body) if size.x >= 720 else body
+	var panels: Container = add_row(body) if size.x >= 540 else body
 	if view.get("coop_create", false):
 		var host := room_panel(panels)
 		add_text(host, "邀请好友", 20, UiStyle.BRASS)
-		add_text(host, "分享邀请码，支持 2–4 人。", 15, UiStyle.CREAM)
-		_button(host, "coop:create", "创建房间", func(): _request("create", ""), "primary").disabled = _sending
+		if not UiStyle.web_touch:
+			add_text(host, "分享邀请码，支持 2–4 人。", 15, UiStyle.CREAM)
+		_button(host, "coop:create", "创建房间", func(): _show_lobby_form("create"), "primary").disabled = _sending
 	var join_panel := room_panel(panels)
 	add_text(join_panel, "使用邀请码", 20, UiStyle.BRASS)
 	_draw_invite(join_panel)
@@ -391,7 +498,8 @@ func _draw_public_rooms() -> void:
 		var joined := bool(entry.joined)
 		var locked := bool(entry.has_password)
 		var full := int(entry.seats) >= int(entry.capacity)
-		var name_label := add_text(row, "%s的房间" % entry.host_name, 17, UiStyle.CREAM)
+		var room_name := str(entry.get("room_name", ""))
+		var name_label := add_text(row, room_name if not room_name.is_empty() else "%s的房间" % entry.host_name, 17, UiStyle.CREAM)
 		name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		name_label.tooltip_text = name_label.text
@@ -443,9 +551,9 @@ func _lobby_input(parent: Node, placeholder: String, value: String, length: int)
 	input.text = value
 	input.max_length = length
 	input.editable = not _sending
-	input.custom_minimum_size.y = UiStyle.MOBILE_TARGET if UiStyle.web_touch else 44
+	input.custom_minimum_size.y = 44
 	input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	input.add_theme_font_size_override("font_size", roundi(16 * UiStyle.text_scale))
+	input.add_theme_font_size_override("font_size", roundi(16 * (minf(UiStyle.text_scale, 1.25) if UiStyle.web_touch else UiStyle.text_scale)))
 	input.add_theme_stylebox_override("normal", UiStyle.surface(Color("172831"), Color("58717d"), 4))
 	input.add_theme_stylebox_override("focus", UiStyle.surface(Color.TRANSPARENT, UiStyle.BRASS, 4))
 	parent.add_child(input)
@@ -483,7 +591,16 @@ func _draw_my_rooms() -> void:
 		var state := str(entry.state)
 		var date := str(entry.get("updated_at", "")).replace("T", " ").left(16)
 		var row := add_row(pane)
-		var detail := add_text(row, "%s · 席位 %d\n%s" % [ROOM_STATES.get(state, state), int(entry.seat_no), date], 15, UiStyle.CREAM)
+		var identity := VBoxContainer.new()
+		identity.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(identity)
+		var title := str(entry.get("room_name", ""))
+		if not title.is_empty():
+			var label := add_text(identity, title, 17, UiStyle.CREAM)
+			label.autowrap_mode = TextServer.AUTOWRAP_OFF
+			label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			label.tooltip_text = title
+		var detail := add_text(identity, "%s · 席位 %d  %s" % [ROOM_STATES.get(state, state), int(entry.seat_no), date], 14, UiStyle.CREAM)
 		detail.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		var action := str({"running": "继续游戏", "suspended": "恢复对局", "settled": "查看结局"}.get(state, "进入房间"))
 		var open := _button(row, "coop:room:" + id, action, func(): _request("open", id))
@@ -500,13 +617,16 @@ func _show_lobby_form(form: String) -> void:
 	_form = form
 	_room_password = ""
 	_remove_password = false
-	_form_public = bool(_dict(room.get("settings")).get("is_public", false)) if form == "settings" else false
+	var settings := _dict(room.get("settings")) if form == "settings" else {}
+	_form_public = bool(settings.get("is_public", false))
+	_room_name = str(settings.get("room_name", ""))
 	_notice = ""
 	_draw_page()
 
 
 func _clear_form() -> void:
 	_form = ""
+	_room_name = ""
 	_room_password = ""
 	_join_target.clear()
 	_remove_password = false
@@ -515,25 +635,33 @@ func _clear_form() -> void:
 func _draw_lobby_form() -> void:
 	var pane := room_panel(body)
 	var heading := {"create": "创建房间", "settings": "房间设置", "invite": "使用邀请码", "password": "输入房间密码"}
-	add_text(pane, str(heading[_form]), 22, UiStyle.BRASS)
+	add_text(pane, str(heading[_form]), 17 if UiStyle.web_touch else 22, UiStyle.BRASS)
 	var configuring := _form in ["create", "settings"]
+	var has_password := _form == "settings" and bool(_dict(room.get("settings")).get("has_password", false))
+	var fields: HBoxContainer
+	if configuring and UiStyle.web_touch and size.y < 400 and not has_password:
+		fields = add_row(pane)
 	if configuring:
+		_room_name_input = _lobby_input(fields if fields != null else pane, "房间名称（可选）", _room_name, 24)
+		_room_name_input.name = "CoopRoomName"
+		_room_name_input.accessibility_name = "房间名称"
+		_room_name_input.tooltip_text = "房间名称最多 24 字"
+		_room_name_input.text_changed.connect(func(value): _room_name = value)
 		var visibility := add_row(pane)
 		for public: bool in [false, true]:
-			var title := "公开房 · 在组队大厅显示" if public else "私密房 · 通过邀请码加入"
+			var title := "公开房 · 大厅可见" if public else "私密房 · 邀请加入"
 			var choice := _button(visibility, "coop:privacy:" + str(public), title, func():
 				_form_public = public
 				_draw_page(), "selected" if _form_public == public else "secondary")
 			choice.disabled = _sending
 	elif _form == "invite":
 		_draw_invite(pane)
-	var has_password := _form == "settings" and bool(_dict(room.get("settings")).get("has_password", false))
 	var placeholder := "房间密码（可选）"
 	if has_password:
 		placeholder = "新密码（留空保留原密码）"
 	elif _form == "password":
 		placeholder = "房间密码"
-	var password_row := add_row(pane)
+	var password_row := fields if fields != null else add_row(pane)
 	var password := _lobby_input(password_row, placeholder, _room_password, 64)
 	password.name = "CoopRoomPassword"
 	password.secret = true
@@ -570,8 +698,12 @@ func _submit_lobby_form() -> void:
 			_submit_join()
 	elif _form in ["create", "settings"]:
 		var payload := {"is_public": _form_public}
+		var room_name := _room_name.strip_edges()
 		if _form == "settings":
 			payload["room_id"] = _room_id
+			payload["room_name"] = room_name
+		elif not room_name.is_empty():
+			payload["room_name"] = room_name
 		if _remove_password:
 			payload["password"] = null
 		elif not _room_password.is_empty():
@@ -600,40 +732,65 @@ func _draw_lobby() -> void:
 		var copy := _button(options, "coop:copy", "复制", func(): transport_requested.emit("copy", _invite))
 		copy.autowrap_mode = TextServer.AUTOWRAP_OFF
 		copy.size_flags_horizontal = Control.SIZE_SHRINK_END
-	if view.get("coop_lobby", false) and room.seat_no == room.host_seat_no:
-		var edit := _button(options, "coop:settings", "房间设置", func(): _show_lobby_form("settings"))
+	if _is_host():
+		var edit := _button(options, "coop:manage", "管理房间", func(): _show_lobby_form("manage"))
 		edit.autowrap_mode = TextServer.AUTOWRAP_OFF
 		edit.size_flags_horizontal = Control.SIZE_SHRINK_END
 		edit.disabled = not actions_enabled()
-	_draw_lobby_seats(pane)
-	add_text(pane, "选择角色", 18, UiStyle.BRASS)
+	var my_character := str(own_seat().character_id)
+	var passive_id := str(_dict(room.get("character_passives")).get(my_character, ""))
+	if UiStyle.web_touch and not passive_id.is_empty():
+		var detail := UiContentText.describe_character_passive(passive_id)
+		var inspect := _button(options, "coop:character:detail", "角色说明",
+			func(): show_battle_detail(UiStyle.label(my_character), detail, true))
+		inspect.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	if not UiStyle.web_touch:
+		_draw_lobby_seats(pane)
 	var characters := add_row(pane)
+	characters.add_theme_constant_override("separation", 6)
 	for id: String in room.character_ids:
-		var artwork: Texture2D = load(CharacterArt.texture_path(id, true))
-		var target: Container = characters
+		var column := VBoxContainer.new()
+		column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		column.add_theme_constant_override("separation", 3)
+		characters.add_child(column)
 		if not UiStyle.web_touch:
-			var tile := VBoxContainer.new()
-			tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			characters.add_child(tile)
 			var portrait := TextureRect.new()
-			portrait.texture = artwork
+			portrait.texture = UiStyle.character_portrait(id)
 			portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 			portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			portrait.custom_minimum_size.y = 118
-			tile.add_child(portrait)
-			target = tile
-		var selected: bool = own_seat().character_id == id
-		var choice := _action(target, "coop:character:" + id, ("✓ " if selected else "") + UiStyle.label(id),
+			portrait.custom_minimum_size.y = 110
+			column.add_child(portrait)
+		var selected := my_character == id
+		var choice := _action(column, "coop:character:" + id, UiStyle.label(id).split("·")[0].strip_edges(),
 			"lobby.set_character", {"character_id": id}, not selected, "", "selected" if selected else "secondary")
 		if UiStyle.web_touch:
-			choice.icon = artwork
+			choice.icon = UiStyle.character_portrait(id)
 			choice.expand_icon = true
-			choice.add_theme_constant_override("icon_max_width", 40)
+			choice.add_theme_constant_override("icon_max_width", 28)
+		choice.autowrap_mode = TextServer.AUTOWRAP_OFF
+		choice.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		var selecting: Array[String] = []
+		for seat: Dictionary in room.seats:
+			if str(seat.character_id) == id:
+				var name := "你" if int(seat.seat_no) == int(room.seat_no) else str(seat.nickname)
+				selecting.append(("✓ " if UiStyle.web_touch and seat.ready else "") + name)
+		if not selecting.is_empty():
+			var names := add_text(column, "、".join(selecting), 13, UiStyle.BRASS)
+			names.autowrap_mode = TextServer.AUTOWRAP_OFF
+			names.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			names.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			names.tooltip_text = names.text
 		if selected:
 			choice.add_theme_stylebox_override("disabled", choice.get_theme_stylebox("normal"))
 			choice.add_theme_color_override("font_disabled_color", UiStyle.CREAM)
+	if my_character.is_empty():
+		add_text(pane, "选择自己的角色，然后准备。", 15, UiStyle.CREAM)
+	elif not UiStyle.web_touch and not passive_id.is_empty():
+		add_text(pane, UiContentText.describe_character_passive(passive_id), 15, UiStyle.CREAM)
+	if UiStyle.web_touch:
+		_draw_lobby_seats(pane)
 	var row := add_row(footer)
-	_action(row, "coop:leave", "退出邀请房", "lobby.leave")
+	_action(row, "coop:leave", "退出房间", "lobby.leave")
 	_action(row, "coop:ready", "取消准备" if own_seat().ready else "准备", "lobby.set_ready",
 		{"ready": not own_seat().ready}, not str(own_seat().character_id).is_empty(), "请先选择角色",
 		"secondary" if own_seat().ready else "primary")
@@ -641,6 +798,83 @@ func _draw_lobby() -> void:
 		_action(row, "coop:start", "开始游戏", "lobby.start", {}, room.start_blocked == "", error_text(room.start_blocked), "primary")
 		if room.start_blocked != "":
 			footer.move_child(add_text(footer, error_text(room.start_blocked), 14, UiStyle.BRASS), 0)
+
+
+func _draw_lobby_management() -> void:
+	var pane := room_panel(body)
+	add_text(pane, "管理房间", 22, UiStyle.BRASS)
+	if view.get("coop_lobby", false):
+		_button(pane, "coop:settings", "公开范围与密码", func(): _show_lobby_form("settings")).disabled = not actions_enabled()
+	var has_offline := false
+	for seat: Dictionary in _array(room.get("seats")):
+		if seat.online or int(seat.seat_no) == int(room.seat_no):
+			continue
+		has_offline = true
+		var row := add_row(pane)
+		add_text(row, "%s · 席位 %d · 离线" % [seat.nickname, int(seat.seat_no)], 16, UiStyle.CREAM)
+		var remove := _button(row, "coop:remove:%d" % int(seat.seat_no), "移除席位",
+			_confirm_management.bind("lobby.remove_offline", int(seat.seat_no)))
+		UiStyle.compact_button(remove, 16, 100, UiStyle.MOBILE_TARGET if UiStyle.web_touch else 44)
+		remove.size_flags_horizontal = Control.SIZE_SHRINK_END
+		remove.disabled = not actions_enabled()
+	if not has_offline:
+		add_text(pane, "当前没有离线席位。", 16, UiStyle.CREAM)
+	var row := add_row(footer)
+	_button(row, "coop:manage:back", "返回房间", func():
+		_clear_form()
+		_draw_page())
+	_button(row, "coop:close_room", "关闭房间", _confirm_management.bind("lobby.close"), "danger").disabled = not actions_enabled()
+
+
+func _is_host() -> bool:
+	return not room.is_empty() and room.seat_no == room.host_seat_no
+
+
+func offline_names() -> Array[String]:
+	var names: Array[String] = []
+	for seat: Dictionary in _array(room.get("seats")):
+		if not seat.online:
+			names.append(str(seat.nickname))
+	return names
+
+
+func _confirm_management(action: String, seat_no: int = 0) -> void:
+	if not actions_enabled() or not _is_host() or is_instance_valid(_management_confirm):
+		return
+	close_card_preview()
+	var titles := {"lobby.close": "关闭房间", "lobby.remove_offline": "移除离线席位",
+		"room.suspend_offline": "保存并挂起", "room.abandon": "结束本局"}
+	var content := {
+		"lobby.close": "所有成员将返回组队大厅，邀请码随即失效。关闭这个房间？",
+		"lobby.remove_offline": "移除 %s，空出的席位可由其他玩家加入。" % seat_label(seat_no),
+		"room.suspend_offline": "保存全队当前进度。队友回来后，可在「我的房间」恢复。",
+		"room.abandon": "全队都会收到「已放弃」的结算，本局之后无法继续。确定结束？",
+	}
+	var dialog := ConfirmationDialog.new()
+	_management_confirm = dialog
+	dialog.title = str(titles[action])
+	dialog.dialog_text = str(content[action])
+	dialog.ok_button_text = dialog.title
+	dialog.cancel_button_text = "取消"
+	dialog.dialog_autowrap = true
+	dialog.add_theme_stylebox_override("panel", UiStyle.surface(Color("203541"), UiStyle.BRASS, 5))
+	var label := dialog.get_label()
+	label.add_theme_color_override("font_color", UiStyle.CREAM)
+	label.add_theme_font_size_override("font_size", roundi(16 * UiStyle.text_scale))
+	for button in [dialog.get_ok_button(), dialog.get_cancel_button()]:
+		button.custom_minimum_size = Vector2(116, 44)
+		UiStyle.button_skin(button, "danger" if button == dialog.get_ok_button() and action in ["lobby.close", "room.abandon"] else "secondary", true)
+	var phase_id := str(room.phase_id)
+	var room_id := _room_id
+	var confirmed_revision := int(room.revision) if seat_no > 0 else -1
+	add_child(dialog)
+	dialog.confirmed.connect(func():
+		dialog.queue_free()
+		if _room_id == room_id and room.get("phase_id") == phase_id:
+			command(action, {"seat_no": seat_no} if seat_no > 0 else {}, confirmed_revision))
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered(Vector2i(mini(480, int(size.x) - 36), 150))
+	dialog.get_cancel_button().grab_focus()
 
 
 func _draw_lobby_seats(parent: Node) -> void:
@@ -666,7 +900,7 @@ func _draw_lobby_seats(parent: Node) -> void:
 		var is_host := number == int(room.host_seat_no)
 		var role := "房主" if is_host else "席位 %d" % number
 		if number == int(room.seat_no):
-			role = "你 · 房主" if is_host else "你"
+			role = ("房主" if UiStyle.web_touch else "你 · 房主") if is_host else "你"
 		var identity: Container = column
 		if UiStyle.web_touch:
 			identity = add_row(column)
@@ -684,34 +918,60 @@ func _draw_lobby_seats(parent: Node) -> void:
 		if not seat.is_empty():
 			var character := str(seat.character_id)
 			var status := "离线" if not seat.online else ("已准备" if seat.ready else "未准备")
-			add_text(column, "%s · %s" % [UiStyle.label(character) if not character.is_empty() else "待选角", status], 14, UiStyle.CREAM)
+			if UiStyle.web_touch:
+				var state := add_text(column, status if not character.is_empty() or not seat.online else "待选角", 13, UiStyle.CREAM)
+				state.add_theme_font_size_override("font_size", roundi(13 * minf(UiStyle.text_scale, 1.25)))
+			else:
+				add_text(column, "%s · %s" % [UiStyle.label(character) if not character.is_empty() else "待选角", status], 14, UiStyle.CREAM)
 
 
 func _draw_team(parent: Node) -> void:
 	var row := add_row(parent)
+	row.add_theme_constant_override("separation", 6)
+	var phase := str(room.get("phase", ""))
+	var voting := phase in ["event_vote", "campaign_vote"]
 	for seat: Dictionary in room.seats:
 		var number := int(seat.seat_no)
-		var caption := "%s%s · %s" % [seat.nickname, "（你）" if number == int(room.seat_no) else "",
-			"在线" if seat.online else "离线"]
-		for member: Dictionary in room.get("team", []):
-			if member.seat_no == seat.seat_no:
-				caption += "\n精力 %d/%d%s" % [member.vitality, member.max_vitality,
-					" · 已确认" if room.get("confirmed_seats", []).has(seat.seat_no) else ""]
-		add_text(row, caption, 14, UiStyle.CREAM).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var own := number == int(room.seat_no)
+		var column := VBoxContainer.new()
+		column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		column.add_theme_constant_override("separation", 0)
+		row.add_child(column)
+		var nameplate := add_text(column, "%s%s" % ["你 · " if own else "", seat.nickname], 14, UiStyle.BRASS if own else UiStyle.CREAM)
+		nameplate.autowrap_mode = TextServer.AUTOWRAP_OFF
+		nameplate.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		nameplate.tooltip_text = str(seat.nickname)
+		if UiStyle.web_touch:
+			nameplate.add_theme_font_size_override("font_size", roundi(14 * minf(UiStyle.text_scale, 1.25)))
+		var completed: bool = room.get("voted_seats" if voting else "confirmed_seats", []).has(number)
+		var status := ("已投票" if completed else "待投票") if voting else ("已确认" if completed else "待确认")
+		if not seat.online:
+			status = "离线 · " + status
+		var progress := add_text(column, status, 13, UiStyle.GREEN if completed else UiStyle.MUTED)
+		if UiStyle.web_touch:
+			progress.add_theme_font_size_override("font_size", roundi(13 * minf(UiStyle.text_scale, 1.25)))
+		if phase not in ["event_vote", "event_personal"]:
+			for member: Dictionary in room.get("team", []):
+				if int(member.seat_no) == number:
+					add_text(column, "精力 %d/%d" % [member.vitality, member.max_vitality], 13, UiStyle.CREAM)
+					break
 
 
 func _draw_pause() -> void:
 	var pane := room_panel(body)
 	var reason := str(room.get("pause_reason", ""))
-	var why := {"manual": "全队已确认挂起。", "battle_disconnect": "战斗暂停，等待仍可行动的队友返回。",
-		"all_offline": "全队曾离线，已保留对局。"}
+	var why := {"manual": "已保存进度并挂起。", "battle_disconnect": "战斗暂停，等待仍可行动的队友返回。",
+		"team_offline": "全队曾离线，已保留对局。"}
 	add_text(pane, str(why.get(reason, "对局已暂停。")), 22, UiStyle.BRASS)
 	add_text(pane, "第 %d 学年 · %s" % [int(room.get("year", 1)), PHASE_TITLES.get(room.get("phase"), "")], 16, UiStyle.CREAM)
 	_draw_team(pane)
 	if room.status == "suspended":
-		_action(pane, "coop:resume", "恢复合作", "room.resume")
-	if _connection == "offline":
-		_button(pane, "coop:reconnect", "重连原席位", func(): _request("open", _room_id))
+		_draw_resume(footer)
+
+
+func _draw_resume(parent: Node) -> void:
+	_action(parent, "coop:resume", "恢复游戏", "room.resume", {},
+		not room.get("resume_blocked", false), "等待离线队友重连" if room.get("resume_blocked", false) else "", "primary")
 
 
 func _draw_map() -> void:
@@ -771,23 +1031,129 @@ func _focus_route(generation: int, id: String) -> void:
 
 
 func _show_map() -> void:
-	var overlay := UiRouteOverlay.new()
-	add_child(overlay)
-	overlay.configure(_array(room.get("route_nodes")), str(room.get("current_node_id", "")), [], str(_dict(room.get("map")).get("title", "")))
+	if is_instance_valid(_map_overlay) or is_instance_valid(_reference):
+		return
+	close_card_preview()
+	_map_overlay = UiRouteOverlay.new()
+	add_child(_map_overlay)
+	_map_overlay.configure(_array(room.get("route_nodes")), str(room.get("current_node_id", "")), [], str(_dict(room.get("map")).get("title", "")))
+	_map_overlay.closed.connect(func():
+		_map_overlay = null
+		if is_instance_valid(_battle):
+			_draw_page.call_deferred())
 
 
 func _show_deck() -> void:
-	var lines: Array[String] = []
-	for card: Dictionary in _array(personal().get("cards")):
-		lines.append(UiStyle.label(str(card.definition_id)) + (" +" if int(card.upgrade_level) > 0 else ""))
+	show_cards("deck")
+
+
+func _open_reference(kind: String, relic_id: String = "") -> void:
+	if is_instance_valid(_reference) or is_instance_valid(_map_overlay):
+		return
+	var overlay := open_reference(kind, relic_id)
+	overlay.closed.connect(func():
+		if is_instance_valid(_battle):
+			_draw_page.call_deferred())
+
+
+func show_cards(source: String, seat: int = 0) -> void:
+	if is_instance_valid(_reference) or is_instance_valid(_map_overlay):
+		return
+	_card_source = source
+	_hand_seat = seat
+	var overlay := open_reference("cards")
+	overlay.closed.connect(func():
+		_card_source = ""
+		_hand_seat = 0
+		if is_instance_valid(_battle):
+			_draw_page.call_deferred())
+	_refresh_card_browser()
+
+
+func _refresh_card_browser() -> void:
+	if _card_source.is_empty() or not is_instance_valid(_reference):
+		return
+	if _card_source == "deck":
+		_reference.show_cards("我的牌组", _array(personal().get("cards")))
+		return
+	var board := _dict(room.get("battle"))
+	if _card_source == "own_hand":
+		_reference.show_cards("我的手牌", _array(_dict(board.get("personal")).get("hand")))
+	elif _card_source == "hand":
+		for teammate: Dictionary in _array(board.get("team")):
+			if int(teammate.seat_no) == _hand_seat:
+				_reference.show_cards("%s 的手牌" % seat_label(_hand_seat), _array(teammate.get("hand")))
+				return
+	else:
+		var piles := _dict(_dict(board.get("personal")).get("piles"))
+		var title := str({"draw": "抽牌堆 · 按牌名整理", "discard": "弃牌堆", "exhaust": "消耗堆"}.get(_card_source, "牌堆"))
+		_reference.show_cards(title, _array(piles.get(_card_source)))
+
+
+func show_battle_detail(title: String, detail: String, scrollable: bool = false) -> void:
+	if is_instance_valid(_management_confirm):
+		return
+	close_card_preview()
 	var dialog := AcceptDialog.new()
-	dialog.title = "我的牌组 · %d 张" % lines.size()
-	dialog.dialog_text = "　".join(lines)
-	dialog.get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_management_confirm = dialog
+	dialog.title = title
+	dialog.dialog_autowrap = true
+	dialog.ok_button_text = "返回"
+	dialog.add_theme_stylebox_override("panel", UiStyle.surface(Color("203541"), UiStyle.BRASS, 5))
+	var width := mini(430, int(size.x) - 36)
+	if scrollable:
+		var scroll := MobileScroll.TapScroll.new()
+		scroll.custom_minimum_size = Vector2(width - 26, clampf(size.y * .44, 88, 240))
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		dialog.add_child(scroll)
+		add_text(scroll, detail, 16, UiStyle.CREAM)
+		MobileScroll.prepare_node(scroll)
+	else:
+		dialog.dialog_text = detail
+		dialog.get_label().add_theme_color_override("font_color", UiStyle.CREAM)
+		dialog.get_label().add_theme_font_size_override("font_size", roundi(16 * UiStyle.text_scale))
+	dialog.get_ok_button().custom_minimum_size = Vector2(100, 44)
+	UiStyle.button_skin(dialog.get_ok_button(), "secondary", true)
 	add_child(dialog)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered(Vector2i(mini(490, int(size.x) - 44), 170))
+	dialog.popup_centered(Vector2i(width, 136))
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or UiStyle.web_touch:
+		return
+	if is_instance_valid(_reference) or is_instance_valid(_map_overlay) or is_instance_valid(_management_confirm):
+		return
+	if is_instance_valid(_toolbar) and _toolbar.route_input(event):
+		return
+	if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return
+	match event.keycode:
+		KEY_M: press("coop:map")
+		KEY_D: press("coop:deck")
+		KEY_F10: press("coop:options")
+		KEY_ESCAPE:
+			if is_instance_valid(_card_preview):
+				close_card_preview()
+			elif is_instance_valid(_battle) and _battle.has_selection():
+				_battle.cancel_selection()
+			else:
+				press("coop:options")
+		KEY_I:
+			if is_instance_valid(_preview_card):
+				_show_card_preview(true)
+		_:
+			return
+	get_viewport().set_input_as_handled()
+
+
+func _card_preview_text(detail: Dictionary) -> String:
+	return UiContentText.describe_battle_card(detail)
+
+
+func _card_preview_keyword_help(detail: Dictionary) -> String:
+	return UiContentText.describe_battle_card_glossary(detail)
 
 
 func _draw_result() -> void:
@@ -850,7 +1216,7 @@ func _request(operation: String, value: Variant) -> void:
 	transport_requested.emit(operation, value)
 
 
-func command(action: String, payload: Dictionary) -> void:
+func command(action: String, payload: Dictionary, confirmed_revision: int = -1) -> void:
 	if not actions_enabled():
 		return
 	_sending = true
@@ -858,7 +1224,7 @@ func command(action: String, payload: Dictionary) -> void:
 	_notice = ""
 	transport_requested.emit("send", {
 		"type": "command", "protocol_version": 1, "room_id": room.room_id,
-		"match_id": room.match_id, "phase_id": room.phase_id, "expected_revision": int(room.revision),
+		"match_id": room.match_id, "phase_id": room.phase_id, "expected_revision": int(room.revision) if confirmed_revision < 0 else confirmed_revision,
 		"expected_seat_revision": int(room.seat_revision), "action": action, "payload": payload,
 	})
 	_draw_page()
@@ -890,15 +1256,17 @@ func _button(parent: Node, uid: String, title: String, callback: Callable, role:
 	var button := add_button(parent, uid, title, {}, callback)
 	UiStyle.button_skin(button, role, true)
 	button.custom_minimum_size.x = 50
-	if UiStyle.web_touch and parent.get_parent() == header:
-		UiStyle.compact_button(button, 15, 50, UiStyle.MOBILE_TARGET)
+	if UiStyle.web_touch:
+		UiStyle.compact_button(button, 15, 50, 44 if size.y < 400 else UiStyle.MOBILE_TARGET)
 	return button
 
 
 func room_panel(parent: Node) -> VBoxContainer:
 	var pane := add_panel(parent)
 	var skin := UiStyle.surface(Color("182a34", .96), Color("647b83"), 5)
-	skin.set_content_margin_all(14)
+	skin.set_content_margin_all(8 if UiStyle.web_touch else 14)
+	if UiStyle.web_touch:
+		pane.add_theme_constant_override("separation", 5)
 	pane.get_parent().add_theme_stylebox_override("panel", skin)
 	return pane
 

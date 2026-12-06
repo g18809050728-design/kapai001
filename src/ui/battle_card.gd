@@ -2,6 +2,8 @@ class_name BattleCard
 extends Button
 
 const FACE_SIZE := Vector2(168, 244)
+const MOUSE_DRAG_DISTANCE := 10.0
+const TOUCH_DRAG_DISTANCE := 14.0
 var card_data: Dictionary = {}
 var selected: bool = false
 var highlighted: bool = false
@@ -42,6 +44,19 @@ func contains_global(point: Vector2) -> bool:
 	return Rect2(Vector2.ZERO, size).has_point(
 		get_global_transform_with_canvas().affine_inverse() * point
 	)
+
+
+func configure_drag(data: Dictionary, face_size: Vector2 = FACE_SIZE) -> void:
+	configure(data, true, face_size)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	z_index = 90
+	scale = Vector2.ONE * 0.85
+	modulate.a = 0.9
+
+
+func move_drag(point: Vector2) -> void:
+	position = point - size * Vector2(.5, 170.0 / FACE_SIZE.y)
 
 
 func contains_home(point: Vector2) -> bool:
