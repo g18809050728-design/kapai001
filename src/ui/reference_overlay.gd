@@ -247,8 +247,10 @@ func _relics() -> void:
 	relics.sort_custom(func(a, b): return int(a.get("slot", 0)) < int(b.get("slot", 0)))
 	var slots := int(data.get("relic_slots", 3))
 	var touch := UiStyle.web_touch
+	if slots < 0:
+		relics.sort_custom(func(a, b): return int(a.get("acquired_order", a.get("slot", 0))) < int(b.get("acquired_order", b.get("slot", 0))))
 	if not touch:
-		_label(_body, "%d / %d 件已装备 · 点击装备槽查看完整效果" % [relics.size(), slots], 15, Color("c8b68e"))
+		_label(_body, "已装备 " + RelicCapacity.caption(relics.size(), slots) + " · 点击查看完整效果", 15, Color("c8b68e"))
 	var row := HBoxContainer.new()
 	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 12 if touch else 22)
@@ -258,7 +260,7 @@ func _relics() -> void:
 	rail.add_theme_constant_override("separation", 4)
 	row.add_child(rail)
 	if touch:
-		_label(rail, "%d / %d 件已装备" % [relics.size(), slots], 13, Color("f1d59f"))
+		_label(rail, "已装备 " + RelicCapacity.caption(relics.size(), slots), 13, Color("f1d59f"))
 	var list := _scroll(rail)
 	var selected: Dictionary = {}
 	for relic in relics:
@@ -267,7 +269,7 @@ func _relics() -> void:
 	if selected.is_empty() and not relics.is_empty():
 		selected = relics[0]
 		selected_relic = str(selected.get("relic_id", selected.get("definition_id", "")))
-	for slot in slots:
+	for slot in maxi(slots, relics.size()):
 		var entry: Dictionary = {}
 		for relic in relics:
 			if int(relic.get("slot", relics.find(relic))) == slot:
@@ -306,7 +308,7 @@ func _relics() -> void:
 	var reading := _scroll(row)
 	if selected.is_empty():
 		_label(reading, "尚未携带饰品", 21 if touch else 25, Color("efcf95"))
-		_label(reading, "可在学年奖励、商店或事件中获得饰品。装备槽满时，确认领取前可选择替换。", 16 if touch else 19)
+		_label(reading, "可在学年奖励、商店或事件中获得饰品。正式新局获得后立即装备；同名饰品唯一。", 16 if touch else 19)
 		return
 	var art_parent: Control = reading
 	var title_parent: Control = reading
@@ -384,7 +386,7 @@ func _info() -> void:
 		row.add_child(secondary)
 	_article(column, "本次冒险", "%s\n%s · %s" % [UiStyle.label(str(data.get("character_id", ""))), str(data.get("year_label", data.get("year_title", "校园冒险"))), str({"normal": "标准", "relaxed": "宽松", "hard": "挑战"}.get(data.get("difficulty", ""), "难度未提供"))], "info")
 	var player: Dictionary = data.get("player", data)
-	var resources := "精力 %s / %s · 金钱 %s\n牌组 %d 张 · 饰品 %d / %d 件" % [player.get("vitality", data.get("vitality", 0)), data.get("max_vitality", "—"), data.get("money", 0), (data.get("cards", []) as Array).size(), (data.get("relics", []) as Array).size(), int(data.get("relic_slots", 3))]
+	var resources := "精力 %s / %s · 金钱 %s\n牌组 %d 张 · 饰品 %s" % [player.get("vitality", data.get("vitality", 0)), data.get("max_vitality", "—"), data.get("money", 0), (data.get("cards", []) as Array).size(), RelicCapacity.caption((data.get("relics", []) as Array).size(), int(data.get("relic_slots", 3)))]
 	if player.has("focus"):
 		resources += "\n当前专注 %s · 放松 %s · DDL %s" % [player.focus, player.get("relax", 0), data.get("ddl", 0)]
 	_article(column, "当前资源", resources, "focus")

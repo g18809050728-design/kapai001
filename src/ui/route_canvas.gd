@@ -292,6 +292,9 @@ func _draw() -> void:
 				if icon != null:
 					draw_texture_rect(icon, Rect2(point - Vector2.ONE * icon_size * .5, Vector2.ONE * icon_size), false)
 					marker_radius = icon_size * .5
+			if id == current:
+				draw_circle(point, marker_radius + 8, Color("983e2e"), false, 3, true)
+				draw_arc(point, marker_radius + 13, -.8, .8, 12, Color("983e2e"), 2.0, true)
 			if reachable.has(id) or id == selected:
 				draw_circle(point, marker_radius + (4 if id == selected else 3), Color("983e2e") if id == selected else Color("746344"), false, 1.5, true)
 

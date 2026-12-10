@@ -169,7 +169,20 @@ func _reward_and_services(suffix: String) -> void:
 				_check(card._face.size.y <= card.size.y + 1, "selected reward face stays inside its allocated height")
 				_check(card.size.is_equal_approx(initial_sizes[str(other)]), "reward size stays stable over repeated real clicks")
 	_check(_helpers.fingerprint(shell.session) == fingerprint, "real reward clicks are read-only")
-	_check(is_instance_valid(shell.page._card_preview) and shell.page.get_global_rect().encloses(shell.page._card_preview.get_global_rect()), "reward popup stays within page after rebuilding")
+	# WF-UI-04: a full shelf uses explicit details; automatic details require safe side space.
+	if is_instance_valid(shell.page._card_preview):
+		_check(shell.page.get_global_rect().encloses(shell.page._card_preview.get_global_rect()), "reward popup stays within page after rebuilding")
+	else:
+		var chosen: UiOfferCard = shell.page._buttons[prefix + ":pick:" + str(item.candidates[0])]
+		chosen.grab_focus()
+		var key := InputEventKey.new()
+		key.keycode = KEY_I
+		key.pressed = true
+		(Engine.get_main_loop() as SceneTree).root.push_input(key, true)
+		_check(shell.page._preview_pinned, "full shelf keeps I reading without a details badge")
+		await _frames()
+		_check(is_instance_valid(shell.page._card_preview) and shell.page.get_global_rect().encloses(shell.page._card_preview.get_global_rect()), "explicit reward details stay within the page")
+		shell.page.close_card_preview()
 	await _save("reward-selected-" + suffix)
 	for scale in [1.25, 1.5]:
 		UiStyle.text_scale = scale
@@ -372,7 +385,7 @@ func _battle_and_map(suffix: String) -> void:
 		face = face.duplicate(true)
 		face["cost"] = example_card.card_data.get("effective_cost", face.get("cost", 0))
 		face["vitality_cost"] = example_card.card_data.get("effective_vitality_cost", face.get("vitality_cost", 0))
-		var expected_detail := UiContentText.describe_battle_card(face)
+		var expected_detail := UiPage.CardIntroduction.body_text(face, UiContentText.describe_battle_card(face))
 		_check(str(hover.get("detail", "")).ends_with(expected_detail) and not str(hover.get("detail", "")).contains("升级后："), "battle hover explains the actual active card face")
 		battle._pin_card_detail(hover)
 		await _frames()
@@ -508,7 +521,7 @@ func _card_face_inspection(battle: BattleScreen, session: GameSession, suffix: S
 			battle._update_pointer(.016)
 			_check(not battle._pinned_card_detail.is_empty() and battle._hover_panel.visible and not is_instance_valid(battle._card_preview), "compact active-face details use a single side panel")
 			text = battle._hover_rich_body.get_parsed_text()
-		_check(text.contains(str(sample.term)) and text.contains("专注 0"), "upgraded/exam detail uses the active effects and effective cost")
+		_check(text.contains(str(sample.term)) and battle._hover_meta.text.contains("专注 0"), "upgraded/exam detail uses the active effects and effective cost")
 		if not str(sample.exam).is_empty():
 			_check(not text.contains("召入伙伴") and not text.contains("正常合作"), "exam detail excludes ordinary partner effects")
 		await _frames()

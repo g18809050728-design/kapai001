@@ -81,6 +81,7 @@ func create(request: Variant, profile: Variant = {}, allocated_run_id: String = 
 				"ruleset_id": info.ruleset_id,
 				"difficulty": difficulty,
 				"manifest_id": info.id,
+				"relic_capacity_version": 2 if info.id == RelicPilot.ROSTER else 1,
 				"vitality": vitality,
 				"max_vitality": vitality,
 				"money": int(rules.run.starting_money),
@@ -724,7 +725,7 @@ func _claim_reward(work: RunState, type: String, payload: Dictionary) -> GameRes
 	elif item.kind == "relic":
 		var replacement := str(payload.get("replace_relic_id", ""))
 		var validated := _transaction_resolver.validate_relic(
-			work, chosen, replacement, int(_rules(work).run.relic_slots)
+		work, chosen, replacement, RelicCapacity.limit(work, _catalog.get_definition("ruleset", work.ruleset_id).data)
 		)
 		if not validated.ok:
 			return validated
@@ -831,7 +832,7 @@ func make_view(state: RunState) -> Dictionary:
 		view.year_title = str(year_map.get("title", ["适应与基础", "分流与专业", "冲刺与选择", "收束与毕业"][state.term - 1]))
 		view.relic_layers = CampaignService.relic_layers(state)
 		view.map_influence = CampaignProgression.influence(state)
-	view.relic_slots = int(rules.run.relic_slots)
+	view.relic_slots = RelicCapacity.limit(state, rules)
 	view.deck_size = state.cards.size()
 	view.reachable_node_ids = state.reachable_node_ids()
 	for card in view.cards:
@@ -1089,7 +1090,7 @@ func _node_view(node: RunNodeState) -> Dictionary:
 
 
 func _rules(state: RunState) -> Dictionary:
-	return _catalog.get_definition("ruleset", state.ruleset_id).data
+	return RelicCapacity.rules_for(state, _catalog.get_definition("ruleset", state.ruleset_id).data)
 
 
 func _restore_rng(rng: RandomSource, snapshot: Dictionary) -> GameResult:
@@ -1290,7 +1291,7 @@ func _preview_details(
 			_selection(result, "candidate_id", str(item.get("kind", "")), item.candidates)
 	if (
 		type in ["claim_reward", "buy_item", "choose_event"]
-		and state.relics.size() >= int(_rules(state).run.relic_slots)
+		and RelicCapacity.full(state.relics.size(), int(_rules(state).run.relic_slots))
 	):
 		if str(payload.get("replace_relic_id", "")).is_empty():
 			var needs_replacement := false

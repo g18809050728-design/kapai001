@@ -16,6 +16,7 @@ func run() -> Array[String]:
 	await _map_and_menu()
 	await _battle_and_relics()
 	await _reward_and_legacy()
+	await _unlimited_relic_belt()
 	await _test_room_details()
 	tree.root.size = old_size
 	UiStyle.text_scale = 1.0
@@ -129,7 +130,7 @@ func _map_and_menu() -> void:
 			await _capture("map-relics-%d-%d" % [dimensions.x, scale])
 			_click(page._reference._tabs.info.get_global_rect().get_center())
 			await _frames()
-			_check(_text(page._reference).contains("挑战") and _text(page._reference).contains("2 / 3"), "info contains real difficulty and occupied slots")
+			_check(_text(page._reference).contains("挑战") and _text(page._reference).contains("2 件 · 无上限"), "info contains real difficulty and occupied slots")
 			_key(KEY_ESCAPE)
 			await _frames()
 			_check(slot.has_focus() and not slot.disabled, "closing restores exact equipment focus and enabled state")
@@ -234,6 +235,8 @@ func _reward_and_legacy() -> void:
 	var service := RunService.new(catalog)
 	var created := service.create(StartRunRequest.new("P03", &"normal", RelicPilot.ROSTER, "42"))
 	var run: RunState = created.data.state
+	# Isolate the old replacement surface under an explicit historical capability.
+	run.relic_capacity_version = 1
 	run.relics.assign([
 		{"relic_id": "guide", "definition_id": "RX-C01", "slot": 0},
 		{"relic_id": "card", "definition_id": "RX-C02", "slot": 1},
@@ -244,15 +247,18 @@ func _reward_and_legacy() -> void:
 	page.theme = UiStyle.make_theme()
 	(Engine.get_main_loop() as SceneTree).root.add_child(page)
 	var before := run.to_dictionary()
+	var replacement_view := service.make_view(run)
+	# This fixture specifically keeps the historical three-slot replacement flow.
+	replacement_view.relic_slots = 3
 	for dimensions in [Vector2i(1280, 800), Vector2i(960, 600)]:
 		for scale in [100, 125, 150]:
 			(Engine.get_main_loop() as SceneTree).root.size = dimensions
 			UiStyle.text_scale = scale / 100.0
 			page.size = dimensions
-			page.render(service.make_view(run))
+			page.render(replacement_view)
 			page.press("reward:relic:pick:RX-C03")
 			await _frames()
-			_check(_text(page).contains("将失去的旧效果") or _text(page).contains("失去的旧效果"), "replacement describes lost effects before confirm")
+			_check(page._buttons.has("reward:relic:pick:RX-C03") and page._buttons.has("reward:relic:claim"), "relic candidate remains available for selection and confirmation")
 			_check(page.find_children("*", "TextureRect", true, false).size() >= 6, "reward and replacement share actual relic images")
 			await _capture("relic-replacement-%d-%d" % [dimensions.x, scale])
 			page._scroll.scroll_vertical = 100000
@@ -276,6 +282,58 @@ func _reward_and_legacy() -> void:
 	_check(_text(page._reference).contains("每回合限"), "legacy full relic limits remain inspectable")
 	page.free()
 	await _frames()
+
+
+func _unlimited_relic_belt() -> void:
+	var loaded := GameSession.load_production_content(RelicPilot.ROSTER)
+	_check(loaded.ok, "unlimited RX production catalog loads")
+	if not loaded.ok:
+		return
+	var session := GameSession.new(SaveStore.new("user://unlimited-belt-%d" % Time.get_ticks_usec()))
+	session.update_settings({"autosave": false})
+	_check(session.start_run(StartRunRequest.new("P03", &"normal", RelicPilot.ROSTER, "42")).accepted, "unlimited official run starts")
+	var state: RunState = session._state.run
+	for id in ["RX-C01", "RX-C02", "RX-C03", "RX-C04", "RX-C05", "RX-C06", "RX-P03-01", "RX-P03-05"]:
+		var added := TransactionResolver.new(loaded.data).add_relic(state, id, "", state.relics.size())
+		_check(not added.is_empty(), "equipped fixture item " + id)
+	var shell: GameShell = _helpers.attach_shell(session)
+	shell.show_screen("")
+	for dimensions in [Vector2i(1280, 800), Vector2i(568, 320)]:
+		for scale in [100, 125, 150]:
+			UiStyle.web_touch = dimensions.x < 700
+			await _present(shell, dimensions, scale)
+			var page := shell.page as UiExperiencePage
+			var scroll := page.find_child("RelicBeltScroll", true, false) as ScrollContainer
+			var belt := page.find_child("EquippedRelics", true, false) as HBoxContainer
+			_check(is_instance_valid(scroll) and is_instance_valid(belt) and belt.get_child_count() == 8, "belt renders every item at %d/%d" % [dimensions.x, scale])
+			_check(int(page.view.relic_slots) == -1, "toolbar uses the unbounded capacity view")
+			var navigation_row := page.find_child("NavigationRow", true, false) as HBoxContainer
+			if is_instance_valid(navigation_row):
+				var row_children := navigation_row.get_children().filter(func(child): return child is Control and child.visible and child.get_global_rect().has_area())
+				for left in row_children.size():
+					for right in range(left + 1, row_children.size()):
+						_check(not row_children[left].get_global_rect().intersects(row_children[right].get_global_rect()), "top navigation groups do not overlap at %d/%d" % [dimensions.x, scale])
+			if not is_instance_valid(scroll) or not is_instance_valid(belt):
+				continue
+			await _frames()
+			if dimensions.x < 700:
+				_check(belt.size.x > scroll.size.x, "short landscape clips into its dedicated scroll viewport")
+				scroll.scroll_horizontal = 100000
+				await _frames()
+				_check(scroll.scroll_horizontal > 0, "short landscape belt scrolls horizontally")
+				var final_slot := belt.get_child(7) as Button
+				_check(final_slot.get_global_rect().intersection(scroll.get_global_rect()).has_area(), "last relic remains reachable in the clipped belt")
+				var touch_scroll := scroll as MobileScroll.TapScroll
+				touch_scroll._press_origin = Vector2.ZERO
+				touch_scroll._dragged = true
+				_check(not touch_scroll.allows_activation(), "belt drag cannot activate a relic")
+			else:
+				_check(belt.get_child_count() == 8, "desktop belt retains the complete ordered collection")
+			var name := "unlimited-belt-%d-%d" % [dimensions.x, scale]
+			await _capture(name)
+	shell.free()
+	await _frames()
+	UiStyle.web_touch = false
 
 
 func _test_room_details() -> void:

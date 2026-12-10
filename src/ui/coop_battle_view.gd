@@ -1,5 +1,7 @@
 extends VBoxContainer
 
+signal presentation_finished
+
 const CHOICE_LABELS := {
 	"discard": "弃牌", "exhaust": "消耗", "retain": "保留", "recall": "取回卡牌",
 	"change_topic": "更换课题", "remove_status": "移除状态",
@@ -28,6 +30,10 @@ var _hand_scroll: ScrollContainer
 var _stage_scroll: ScrollContainer
 var _actor_cache: Dictionary = {}
 var _actors: Dictionary = {}
+var _stage_key := ""
+var _departures := {}
+var _presentation_jobs := 0
+var _presentation_tweens: Array[Tween] = []
 var _aim: BattleAim
 var _buttons: VBoxContainer
 var _hand_cards: Array[UiOfferCard] = []
@@ -70,8 +76,10 @@ func update_board(room: Dictionary, preferences: Dictionary, events: Array, enab
 		_request_preview()
 	if overlay_open:
 		return
+	_prepare_departures(events)
 	_rebuild()
 	if not events.is_empty():
+		_presentation_jobs += 1
 		_play_events.call_deferred(events, previous_points)
 
 
@@ -97,46 +105,59 @@ func _rebuild() -> void:
 	var focus_id := str(focused.get_meta("uid", "")) if is_instance_valid(focused) and is_ancestor_of(focused) else ""
 	var horizontal := _hand_scroll.scroll_horizontal if is_instance_valid(_hand_scroll) else 0
 	var stage_offset := _stage_scroll.scroll_horizontal if is_instance_valid(_stage_scroll) else 0
+	var next_stage_key := JSON.stringify([coop.size, _board.tasks, _board.team.map(func(ally):
+		var visual: Dictionary = ally.duplicate(true)
+		for field in ["ended", "hand"]:
+			visual.erase(field)
+		return visual), _board.get("statuses", []), _board.personal.get("character_state", {}), _preferences])
+	var keep_stage := is_instance_valid(_stage_scroll) and next_stage_key == _stage_key
+	_stage_key = next_stage_key
 	for key: String in coop._buttons.keys():
-		if key.begins_with("coop:battle:") or key in ["coop:deck", "coop:resume"]:
+		if (key.begins_with("coop:battle:") or key in ["coop:deck", "coop:resume"]) 				and not (keep_stage and (key.begins_with("coop:battle:target:") or key.begins_with("coop:battle:hand:") or key.begins_with("coop:battle:status:"))):
 			coop._buttons.erase(key)
-	for actor: BattleActorView in _actors.values():
-		actor.get_parent().remove_child(actor)
+	if not keep_stage:
+		for actor: BattleActorView in _actors.values():
+			actor.get_parent().remove_child(actor)
 	for child in get_children():
-		if child == _aim or child.has_meta("coop_battle_feedback"):
+		if child == _aim or child.has_meta("coop_battle_feedback") or child.has_meta("coop_departure") or (keep_stage and child == _stage_scroll):
 			continue
 		remove_child(child)
 		child.queue_free()
-	_actors.clear()
+	if not keep_stage:
+		_actors.clear()
+		_task_buttons.clear()
 	_hand_cards.clear()
-	_task_buttons.clear()
 	if not UiStyle.web_touch:
 		var ddl: Label = coop.add_text(self, "第 %d 回合　·　DDL %d" % [int(_board.round_index), int(_board.ddl)], 20,
 			Color("ffba9f") if int(_board.ddl) <= 3 else UiStyle.CREAM)
 		ddl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		ddl.name = "TurnDdlValue"
 	var required := _required_target() if not is_instance_valid(_drag_ghost) else {}
-	var field := MobileScroll.TapScroll.new()
-	field.name = "CoopBattlefield"
-	field.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	field.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	field.follow_focus = true
-	field.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	field.custom_minimum_size.y = 72 if UiStyle.web_touch else 96
-	add_child(field)
-	MobileScroll.prepare_node(field)
-	_stage_scroll = field
-	var stage := HBoxContainer.new()
-	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_theme_constant_override("separation", 6 if UiStyle.web_touch else 14)
-	field.add_child(stage)
-	_draw_actors(stage, required)
-	field.set_deferred("scroll_horizontal", stage_offset)
-	for key: String in _actor_cache.keys():
-		if not _actors.has(key):
-			_actor_cache[key].queue_free()
-			_actor_cache.erase(key)
+	if not keep_stage:
+		var field := MobileScroll.TapScroll.new()
+		field.name = "CoopBattlefield"
+		field.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		field.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+		field.follow_focus = true
+		field.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		field.custom_minimum_size.y = 72 if UiStyle.web_touch else 96
+		add_child(field)
+		MobileScroll.prepare_node(field)
+		_stage_scroll = field
+		var stage := HBoxContainer.new()
+		stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		stage.add_theme_constant_override("separation", 6 if UiStyle.web_touch else 14)
+		field.add_child(stage)
+		_draw_actors(stage, required)
+		field.set_deferred("scroll_horizontal", stage_offset)
+		for key: String in _actor_cache.keys():
+			if not _actors.has(key):
+				_actor_cache[key].queue_free()
+				_actor_cache.erase(key)
+	else:
+		move_child(_stage_scroll, get_child_count() - 1)
+		_refresh_action_states()
 
 	_buttons = VBoxContainer.new()
 	_buttons.add_theme_constant_override("separation", 3)
@@ -222,8 +243,7 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		var raised := (6 if coop.size.x < 700 else 10) if UiStyle.web_touch else 20
 		var tile := _actor_tile(allies, ally_width, raised if index % 2 == 1 else 0)
 		var title: String = coop.seat_label(seat)
-		var offline: bool = _room.seats.any(func(value): return int(value.seat_no) == seat and not value.online)
-		var status := "离线" if offline else ("退场" if ally.retired else ("已结束" if ally.ended else ""))
+
 		var actor := _actor(tile, id, str(ally.character_id), "player", 1, false)
 		actor.modulate = Color(1, 1, 1, .38) if ally.retired else Color.WHITE
 		figures.append(actor)
@@ -232,8 +252,6 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		var caption := label + " · %d张" % cards.size() if not UiStyle.web_touch and ally_width >= 106 else label
 		if UiStyle.web_touch and ally_width < 68:
 			caption = title
-		if not status.is_empty():
-			caption = title + " · " + status
 		var button := _actor_target(tile, "coop:battle:hand:%d" % seat, caption, func():
 			coop.show_cards("own_hand" if seat == own else "hand", seat))
 		if seat == own and not UiStyle.web_touch:
@@ -241,6 +259,12 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		button.tooltip_text = "%s · 精力 %d/%d · 查看 %d 张手牌" % [label, int(ally.vitality), int(ally.max_vitality), cards.size()]
 		button.accessibility_name = button.tooltip_text
 		_actor_footer(tile, id, int(ally.vitality), int(ally.max_vitality), slots[id], Color("659fc5"), caption)
+		var state_label := _field_label(tile, 12 if UiStyle.web_touch else 15)
+		state_label.name = "ActionState"
+		state_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		state_label.offset_bottom = -float(tile.get_meta("footer_height")) - 3
+		state_label.offset_top = state_label.offset_bottom - _name_height()
+		_update_action_state(ally, state_label)
 
 	var ally_art_width := ally_width + 16 if UiStyle.web_touch else ally_width * 1.36
 	var widest_ratio := 0.0
@@ -250,8 +274,9 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 			var height := maxf(1, maxf(0, art.end.y) - art.position.y)
 			widest_ratio = maxf(widest_ratio, art.size.x / height)
 	var common_height := minf((ally_art_width - 6) * .93 / maxf(widest_ratio, .01) / .94 + 6, 128 if UiStyle.web_touch else 306)
-	for actor in figures:
-		_anchor_actor(actor, ally_art_width, 0, common_height)
+	var shared_depth := ((6 if coop.size.x < 700 else 10) if UiStyle.web_touch else 20) if members > 1 else 0
+	for index in figures.size():
+		_anchor_actor(figures[index], ally_art_width, 0, common_height, shared_depth if index % 2 == 0 else 0)
 
 	for task: Dictionary in tasks:
 		var id := str(task.task_id)
@@ -271,7 +296,7 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		if target > 0:
 			detail = ("范围：所有存活队员" if area else "目标：" + str(coop.seat_label(target))) + "\n" + detail
 		var choose := _actor_target(tile, "coop:battle:target:" + id, label, func():
-			if eligible:
+			if bool(_task_buttons[id].get_meta("target_eligible", false)):
 				if _selected_unit.is_empty():
 					_pick_target("target_ids", id)
 				else:
@@ -282,13 +307,13 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		_task_buttons[id] = choose
 		choose.set_meta("target_eligible", eligible)
 		choose.set_meta("target_active", id in selected)
-		choose.tooltip_text = label + "
-" + detail
-		if eligible:
-			choose.mouse_entered.connect(func(): _show_aim(choose))
-			choose.mouse_exited.connect(func():
-				if is_instance_valid(_aim):
-					_aim.hide())
+		choose.tooltip_text = "" if UiStyle.web_touch else label + " · 点击查看意图"
+		choose.mouse_entered.connect(func():
+			if bool(choose.get_meta("target_eligible", false)):
+				_show_aim(choose))
+		choose.mouse_exited.connect(func():
+			if is_instance_valid(_aim):
+				_aim.hide())
 		var intent_text := _field_label(tile, (12 if task_width < 120 else 14) if UiStyle.web_touch else 15)
 		intent_text.name = "TaskIntent"
 		intent_text.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
@@ -311,6 +336,39 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 			Color("c26753"), label, " · 盾 %d" % int(task.shield) if int(task.shield) > 0 else "")
 
 
+func _update_action_state(ally: Dictionary, label: Label) -> void:
+	var seat := int(ally.seat_no)
+	var offline: bool = _room.seats.any(func(value): return int(value.seat_no) == seat and not value.online)
+	var choosing := int(_board.pending_seat_no) == seat
+	label.text = "离线" if offline else ("退场" if ally.retired else ("选牌中" if choosing else ("✓结束" if ally.ended else "·行动")))
+	label.add_theme_color_override("font_color", Color("ffb49e") if offline or ally.retired else (Color("a5e1c2") if ally.ended else UiStyle.BRASS))
+	label.tooltip_text = coop.seat_label(seat) + " · " + label.text
+
+
+func _refresh_action_states() -> void:
+	var required := _required_target()
+	var targets: Array = required.get("candidates", []).map(func(value): return str(value.id)) if required.get("kind") == "task" else []
+	for id: String in _task_buttons:
+		var button: Button = _task_buttons[id]
+		button.set_meta("target_eligible", _enabled and (id in targets or not _selected_unit.is_empty()))
+		button.set_meta("target_active", id in _payload.get("target_ids", []))
+		button.queue_redraw()
+	for ally: Dictionary in _board.team:
+		var actor: BattleActorView = _actors.get("seat:%d" % int(ally.seat_no))
+		if is_instance_valid(actor):
+			_update_action_state(ally, actor.get_parent().get_node("ActionState"))
+
+
+func _team_progress() -> String:
+	var active: Array = _board.team.filter(func(ally): return not ally.retired)
+	var ended: Array = active.filter(func(ally): return ally.ended)
+	var waiting: Array[String] = []
+	for ally: Dictionary in active:
+		if not ally.ended:
+			waiting.append(coop.seat_label(int(ally.seat_no)))
+	return "%d/%d 人已结束%s" % [ended.size(), active.size(), " · 等待 " + "、".join(waiting) if not waiting.is_empty() else ""]
+
+
 func _actor_tile(parent: Node, width: float, raised: int = 0) -> Control:
 	var footing := MarginContainer.new()
 	footing.add_theme_constant_override("margin_bottom", raised)
@@ -323,11 +381,11 @@ func _actor_tile(parent: Node, width: float, raised: int = 0) -> Control:
 	return tile
 
 
-func _anchor_actor(actor: BattleActorView, width: float, top: float, height: float) -> void:
+func _anchor_actor(actor: BattleActorView, width: float, top: float, height: float, shared_depth: float = 0) -> void:
 	var tile := actor.get_parent() as Control
 	var fit := func():
 		var bottom := tile.size.y - float(tile.get_meta("footer_height"))
-		var drawn_height := maxf(1, minf(height, bottom - top))
+		var drawn_height := maxf(1, minf(height, bottom - top - shared_depth))
 		actor.position = Vector2((tile.size.x - width) * .5, bottom - drawn_height)
 		actor.size = Vector2(width, drawn_height)
 	tile.resized.connect(fit)
@@ -427,6 +485,7 @@ func _actor_footer(tile: Control, id: String, value: int, maximum: int, entries:
 		plate.offset_right = -meter_inset
 	var bar := _meter(tile, value, maximum, fill)
 	var value_label := _field_label(tile if UiStyle.web_touch else bar, 12 if UiStyle.web_touch else 15)
+	value_label.name = "ResourceValue"
 	value_label.text = "%d/%d%s" % [value, maximum, suffix]
 	value_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -487,8 +546,7 @@ func _actor_footer(tile: Control, id: String, value: int, maximum: int, entries:
 		var slot := BattleStatusSlot.new()
 		slot.configure(entry, TOUCH_STATUS_EDGE)
 		slot.set_meta("uid", uid)
-		slot.tooltip_text = str(entry.title) + "
-" + str(entry.body)
+		slot.tooltip_text = "" if UiStyle.web_touch else str(entry.title) + " · 点击查看效果"
 		row.add_child(slot)
 		coop._buttons[uid] = slot
 		MobileScroll.prepare_node(slot)
@@ -511,6 +569,7 @@ func _meter_height() -> float:
 
 func _meter(parent: Node, value: int, maximum: int, fill: Color) -> ProgressBar:
 	var bar := ProgressBar.new()
+	bar.name = "ResourceMeter"
 	bar.show_percentage = false
 	bar.max_value = maxi(1, maximum)
 	bar.value = value
@@ -567,12 +626,6 @@ func _draw_hand(required: Dictionary, horizontal: int) -> void:
 	var playable := _can_play()
 	var choosing := pending == int(_room.seat_no) and not _choice_id.is_empty() and _enabled
 	var status := _hand_status(own, required) if not is_instance_valid(_drag_ghost) and _drop.is_empty() else ""
-	if not status.is_empty() and not choosing:
-		var hint: Label = coop.add_text(_buttons, status, 13 if UiStyle.web_touch else 15, UiStyle.CREAM)
-		hint.tooltip_text = hint.text
-		hint.autowrap_mode = TextServer.AUTOWRAP_OFF
-		hint.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	var hand_band := PanelContainer.new()
 	var skin := UiStyle.surface(Color("111f29", .92), Color("aa956f", .68), 4)
 	if UiStyle.web_touch:
@@ -623,28 +676,51 @@ func _draw_hand(required: Dictionary, horizontal: int) -> void:
 		var cancel: Button = coop._button(actions, "coop:battle:cancel", "取消", cancel_selection, "quiet")
 		UiStyle.compact_button(cancel, 13, 44, 44)
 	if playable and not _selected_card.is_empty() and not is_instance_valid(_drag_ghost):
+		if not UiStyle.web_touch:
+			var inspect: Button = coop._button(actions, "coop:battle:inspect", "读卡", func():
+				var visual: UiOfferCard = coop._buttons.get("coop:battle:card:" + _selected_card)
+				if is_instance_valid(visual):
+					coop._preview_card = visual
+					coop._show_card_preview(true))
+			UiStyle.compact_button(inspect, 14, 44, 44)
 		var play: Button = coop._button(actions, "coop:battle:play", "打出", _play_card, "primary")
 		UiStyle.compact_button(play, 15, 44 if UiStyle.web_touch else 60, 44)
 		play.disabled = not _quote.get("can_submit", false) or _waiting_preview
+		play.tooltip_text = status
 	if _room.get("status") == "suspended":
 		coop._draw_resume(actions)
 		return
 	var turn := BattleActionButton.new()
 	turn.configure("turn")
 	if own.get("ended", false):
-		turn.text = "已结束回合"
+		turn.text = "取消结束" if _board.get("can_cancel_end", false) else "已结束回合"
 	elif _room.get("pause_reason") != null:
 		turn.text = "战斗暂停"
+	var living: Array = _board.team.filter(func(ally): return not ally.retired)
+	turn.status_caption = "%d/%d 已结束" % [living.filter(func(ally): return ally.ended).size(), living.size()]
+	turn.tooltip_text = status if not status.is_empty() else _team_progress()
+	turn.accessibility_name = turn.text + " · " + _team_progress()
 	turn.set_meta("uid", "coop:battle:end")
 	turn.custom_minimum_size = Vector2(90 if UiStyle.web_touch else 108, 44 if UiStyle.web_touch else 54)
 	turn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	turn.add_theme_font_size_override("font_size", roundi(18 * minf(UiStyle.text_scale, 1.25)))
-	turn.disabled = not playable
+	turn.disabled = not playable and not (_enabled and _board.get("can_cancel_end", false) and coop.actions_enabled())
 	actions.add_child(turn)
 	coop._buttons["coop:battle:end"] = turn
-	turn.pressed.connect(func(): coop.command("battle.action", _battle_payload("end_turn")))
+	turn.pressed.connect(_end_action)
 	if playable:
 		_draw_support(required)
+
+
+func _end_action() -> void:
+	if not _enabled or not coop.actions_enabled():
+		return
+	if _board.get("can_cancel_end", false):
+		coop.command("battle.action", _battle_payload("cancel_end_turn"))
+	elif _board.get("last_to_end", false):
+		coop.confirm_round_end(_battle_payload("end_turn"))
+	else:
+		coop.command("battle.action", _battle_payload("end_turn"))
 
 
 func _hand_status(own: Dictionary, required: Dictionary) -> String:
@@ -659,7 +735,7 @@ func _hand_status(own: Dictionary, required: Dictionary) -> String:
 	if own.get("retired", false):
 		return "你已退场，此战由队友继续。"
 	if own.get("ended", false):
-		return "已结束回合，等待队友"
+		return "你已结束 · " + _team_progress()
 	if not _selected_unit.is_empty():
 		return "选择伙伴协作的任务"
 	if _waiting_preview:
@@ -672,7 +748,7 @@ func _hand_status(own: Dictionary, required: Dictionary) -> String:
 	if not _quote.get("blocking_errors", []).is_empty():
 		var error: Dictionary = _quote.blocking_errors[0]
 		return UiStyle.label(str(error.get("message_key", ""))) if error.has("message_key") else coop.error_text(str(error.get("code", "")))
-	return "" if offline.is_empty() else "离线 · " + "、".join(offline)
+	return _team_progress() if offline.is_empty() else "离线 · " + "、".join(offline)
 
 
 func _add_pile(parent: Node, kind: String) -> void:
@@ -923,7 +999,7 @@ func _can_play() -> bool:
 
 func _overlay_open() -> bool:
 	return is_instance_valid(coop._reference) or is_instance_valid(coop._map_overlay) \
-		or coop._toolbar.is_menu_open()
+		or coop._toolbar.is_menu_open() or (is_instance_valid(coop._signal_panel) and coop._signal_panel.visible)
 
 
 func _input_blocked() -> bool:
@@ -932,6 +1008,8 @@ func _input_blocked() -> bool:
 
 func _input(event: InputEvent) -> void:
 	if _board.is_empty() or not is_visible_in_tree():
+		return
+	if coop._route_card_preview_input(event):
 		return
 	var tracking := not _pointer_card.is_empty()
 	# A touch on a hand card is owned by its screen-touch index. Suppress only
@@ -949,7 +1027,7 @@ func _input(event: InputEvent) -> void:
 		if tracking or not _drop.is_empty():
 			_clear_selection()
 		return
-	if coop._preview_pinned:
+	if coop._preview_pinned and (UiStyle.web_touch or ((event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag) and coop._card_preview.get_global_rect().has_point(event.position))):
 		if event is InputEventMouseButton and event.pressed and not coop._card_preview.get_global_rect().has_point(event.position):
 			get_viewport().set_input_as_handled()
 		return
@@ -1194,8 +1272,104 @@ func show_final_events(events: Array) -> void:
 	var points := _actor_points()
 	_enabled = false
 	_clear_selection()
-	_rebuild()
+	_paint_final_values(events)
+	_prepare_departures(events)
+	for button: Variant in coop._buttons.values():
+		if button is BaseButton:
+			button.disabled = true
+	_presentation_jobs += 1
 	_play_events.call_deferred(events, points)
+
+
+func _paint_final_values(events: Array) -> void:
+	var values := {}
+	for event: Dictionary in events:
+		if event.type == "completion_applied":
+			for id in event.get("target_ids", []):
+				values[str(id)] = int(event.data.work_after)
+		elif event.type == "pressure_applied" and event.data.has("target_seat_no"):
+			values["seat:%d" % int(event.data.target_seat_no)] = int(event.data.vitality_after)
+	for id: String in values:
+		var actor: BattleActorView = _actors.get(id)
+		if not is_instance_valid(actor):
+			continue
+		var tile := actor.get_parent()
+		var meter := tile.get_node_or_null("ResourceMeter") as ProgressBar
+		var caption := tile.find_child("ResourceValue", true, false) as Label
+		if is_instance_valid(meter):
+			meter.value = values[id]
+			if is_instance_valid(caption):
+				caption.text = "%d/%d" % [int(values[id]), int(meter.max_value)]
+
+
+func _prepare_departures(events: Array) -> void:
+	var motion: bool = not _preferences.get("reduced_motion", false) and int(_preferences.get("animation_speed", 1)) > 0
+	var speed := maxf(1, float(_preferences.get("animation_speed", 1)))
+	for event: Dictionary in events:
+		if event.type not in ["task_completed", "task_advanced"]:
+			continue
+		var id := str(event.source_id)
+		var actor: BattleActorView = _actors.get(id)
+		if not is_instance_valid(actor):
+			continue
+		var rect := actor.get_global_rect()
+		actor.get_parent().remove_child(actor)
+		actor.set_meta("coop_departure", true)
+		actor.set_as_top_level(true)
+		add_child(actor)
+		actor.global_position = rect.position
+		actor.size = rect.size
+		actor.z_index = 40
+		_actors.erase(id)
+		_actor_cache.erase(id)
+		_departures[id] = actor
+		if not motion:
+			actor.queue_free()
+			_departures.erase(id)
+			continue
+		actor.cue("depart" if event.type == "task_completed" else "phase", speed)
+		var tween := create_tween()
+		tween.tween_interval(.32 / speed)
+		tween.tween_property(actor, "modulate:a", 0.0, .36 / speed)
+		_track_presentation(tween)
+		tween.finished.connect(func():
+			_departures.erase(id)
+			if is_instance_valid(actor):
+				actor.queue_free())
+
+
+func _track_presentation(tween: Tween, owner: Node = null) -> void:
+	_presentation_jobs += 1
+	_presentation_tweens.append(tween)
+	var settled := [false]
+	var finish := func():
+		if settled[0]:
+			return
+		settled[0] = true
+		_presentation_tweens.erase(tween)
+		_presentation_done()
+	tween.finished.connect(finish, CONNECT_ONE_SHOT)
+	if is_instance_valid(owner):
+		owner.tree_exiting.connect(finish, CONNECT_ONE_SHOT)
+
+
+func _presentation_done() -> void:
+	_presentation_jobs = maxi(0, _presentation_jobs - 1)
+	if _presentation_jobs == 0:
+		presentation_finished.emit()
+
+
+func finish_presentations() -> void:
+	for tween in _presentation_tweens:
+		if tween.is_valid():
+			tween.kill()
+	_presentation_tweens.clear()
+	for actor: Variant in _departures.values():
+		if is_instance_valid(actor):
+			actor.queue_free()
+	_departures.clear()
+	_presentation_jobs = 0
+	presentation_finished.emit()
 
 
 func _play_events(events: Array, previous: Dictionary) -> void:
@@ -1265,6 +1439,21 @@ func _play_events(events: Array, previous: Dictionary) -> void:
 					text = "%s +%d" % [{"vitality_changed": "精力", "focus_changed": "专注", "shield_changed": "屏障"}[kind], delta]
 					effect = {"vitality_changed": "heal", "focus_changed": "resource_gain", "shield_changed": "guard_gain"}[kind]
 					color = Color("b8e9d7")
+			"task_completed":
+				targets = [str(event.source_id)]
+				text = "✓ 任务完成"
+				color = Color("a5e1c2")
+			"task_advanced":
+				targets = [str(event.source_id)]
+				text = "进入下一阶段"
+				color = UiStyle.BRASS
+				for next_id in event.get("target_ids", []):
+					if motion and next_id != str(event.source_id) and _actors.has(next_id):
+						_actors[next_id].cue("phase", speed)
+			"battle_finished":
+				targets = ["seat:%d" % int(_room.seat_no)]
+				text = "战斗胜利" if data.get("result") == "won" else "战斗结束"
+				color = UiStyle.BRASS
 			"status_gained":
 				if int(data.amount) > 0:
 					text = "%s +%d" % [UiStyle.label(str(data.status_definition_id)), int(data.amount)]
@@ -1281,6 +1470,7 @@ func _play_events(events: Array, previous: Dictionary) -> void:
 			var lane := int(lanes.get(id, 0))
 			lanes[id] = lane + 1
 			_show_feedback(id, points[id], text, effect, color, lane, speed, motion)
+	_presentation_done()
 
 
 func _show_feedback(id: String, point: Vector2, text: String, effect: String, color: Color,
@@ -1317,6 +1507,7 @@ func _show_feedback(id: String, point: Vector2, text: String, effect: String, co
 	caption.global_position = Vector2(clampf(point.x - width * .5, field.position.x, field.end.x - width),
 		top + (lane % 3) * caption.size.y)
 	var tween := layer.create_tween()
+	_track_presentation(tween, layer)
 	tween.tween_interval((.75 + floorf(lane / 3.0) * .12) / speed)
 	if motion:
 		tween.tween_property(layer, "modulate:a", 0.0, .26 / speed)

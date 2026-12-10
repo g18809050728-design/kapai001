@@ -95,6 +95,14 @@ static func describe_battle_card_glossary_default(detail: Dictionary) -> String:
 
 ## Parse the displayed glossary text into its term names. The displayed text is
 ## the source of truth so user-edited term names participate in highlighting.
+static func glossary_entry(text: String, term: String) -> String:
+	for raw in text.split("\n"):
+		var line := str(raw).strip_edges()
+		if line.begins_with(term + "：") or line.begins_with(term + ":"):
+			return line
+	return ""
+
+
 static func glossary_terms(glossary_text: String) -> Array[String]:
 	var terms: Array[String] = []
 	for raw_line in glossary_text.split("\n"):
@@ -149,18 +157,22 @@ static func highlight_segments(text: String, terms: Array) -> Array[Dictionary]:
 
 ## Highlight only the term name before the colon on each glossary line. The
 ## explanation after the colon stays plain so the eye can map term to text.
-static func render_highlight_segments(label: RichTextLabel, segments: Array) -> void:
+static func render_highlight_segments(label: RichTextLabel, segments: Array, interactive: bool = false) -> void:
 	label.clear()
 	for segment in segments:
 		var value := str(segment.get("text", ""))
 		if value.is_empty():
 			continue
 		if bool(segment.get("highlighted", false)):
+			if interactive:
+				label.push_meta(value)
 			label.push_color(UiStyle.TERM_HIGHLIGHT)
 			label.push_underline()
 			label.add_text(value)
 			label.pop()
 			label.pop()
+			if interactive:
+				label.pop()
 		else:
 			label.add_text(value)
 	label.reset_size()

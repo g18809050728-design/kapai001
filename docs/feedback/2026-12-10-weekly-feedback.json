@@ -1,0 +1,199 @@
+{
+  "purpose": "2026-12-10 weekly feedback planning; read-only evidence, not reproduction or repair acceptance",
+  "captured_at_beijing": "2026-12-10T13:48:27.434651+08:00",
+  "window_beijing": {
+    "start_inclusive": "2026-12-03T13:48:27.434651+08:00",
+    "end_exclusive": "2026-12-10T13:48:27.434651+08:00",
+    "basis": "rolling seven days"
+  },
+  "database": "kapai_prod",
+  "migration": "0012_coop_room_name",
+  "source_tables": [
+    "player_feedback",
+    "feedback_triage",
+    "feedback_screenshots (counts only)"
+  ],
+  "transaction": "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY; ROLLBACK",
+  "privacy": "No account identifiers, nicknames, login names, credentials, sessions, player saves or screenshot pixels exported.",
+  "counts": {
+    "total": 10,
+    "categories": {
+      "bug": 5,
+      "suggestion": 5
+    },
+    "statuses": {
+      "new": 10
+    },
+    "screenshot_count": 0
+  },
+  "feedback": [
+    {
+      "feedback_id": "9816875a-38dd-41db-b1c0-dcf7b9504dbe",
+      "category": "bug",
+      "title": "固定介绍功能问题、文本迭代",
+      "description": "固定介绍功能：\n这种卡牌游戏一般都是习惯鼠标点到底，这个I在键盘右手打字区域，我右手用来拿鼠标了，有点不符合人类UX\nP社游戏这一点做的就相对比较好，就是如果一级菜单看了超过一段时间就会把它“锁住”，鼠标挪上去之后就不会直接没掉，而是可以直接放到专有名词上面，显示二级菜单",
+      "build_version": "20261202-server-bugfixes",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-01",
+      "created_at_beijing": "2026-12-04T23:03:57.299094+08:00"
+    },
+    {
+      "feedback_id": "8ad30ef8-7199-48f3-9d6f-58794f39f02b",
+      "category": "bug",
+      "title": "不知道队友有没有结束回合",
+      "description": "不知道队友有没有结束回合，标志没有很好的提示，且人物模型上下浮动在结束回合时",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-02",
+      "created_at_beijing": "2026-12-08T17:12:43.960179+08:00"
+    },
+    {
+      "feedback_id": "1d6e37c6-4dd4-46fd-a490-e49b85b14422",
+      "category": "suggestion",
+      "title": "结束回合按钮应该可取消",
+      "description": "结束回合按钮应该可取消，这样可以避免误触",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-03",
+      "created_at_beijing": "2026-12-08T17:13:28.742587+08:00"
+    },
+    {
+      "feedback_id": "481104c0-d091-4535-be1a-79a3f78f5499",
+      "category": "suggestion",
+      "title": "交流能力",
+      "description": "局内交流能力过弱，几乎没有",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-04",
+      "created_at_beijing": "2026-12-08T17:14:13.832219+08:00"
+    },
+    {
+      "feedback_id": "f054facf-668f-40bc-96a3-db4ab0496d83",
+      "category": "bug",
+      "title": "卡牌的升级效果显示",
+      "description": "卡牌的升级效果显示，无法判断商店是否真的升级卡片，且没有升级后的效果显示",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-05",
+      "created_at_beijing": "2026-12-08T17:15:01.751057+08:00"
+    },
+    {
+      "feedback_id": "2394351c-8e07-4108-bfcb-f25aeb99911f",
+      "category": "suggestion",
+      "title": "界面战斗结束地图会在最上面",
+      "description": "游戏地图的地面上位置，且本身位置看的不太清楚",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-06",
+      "created_at_beijing": "2026-12-08T17:16:11.850743+08:00"
+    },
+    {
+      "feedback_id": "6eb927e8-a6ed-47fd-a6b7-47e3bf155849",
+      "category": "suggestion",
+      "title": "还有希望怪物死了有个动画或结算",
+      "description": "还有希望怪物死了有个动画或结算还有希望怪物死了有个动画或结算",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-07",
+      "created_at_beijing": "2026-12-08T17:16:27.440873+08:00"
+    },
+    {
+      "feedback_id": "bde67c20-b606-4ec8-af90-35ffba9c0a82",
+      "category": "suggestion",
+      "title": "希望饰品不要有数量上限了",
+      "description": "希望",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-08",
+      "created_at_beijing": "2026-12-08T17:17:09.192768+08:00"
+    },
+    {
+      "feedback_id": "a56accb8-5cc2-4e50-a19a-8b5f2efdc2f3",
+      "category": "bug",
+      "title": "商店卡牌介绍会挡住商品",
+      "description": "商店卡牌介绍会挡住商品",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-09",
+      "created_at_beijing": "2026-12-08T17:17:25.641291+08:00"
+    },
+    {
+      "feedback_id": "75123ccf-1d05-4e9a-b16d-6e242d706469",
+      "category": "bug",
+      "title": "房间管理较为混乱",
+      "description": "1",
+      "build_version": "20261206-coop-formation-r2",
+      "status": "new",
+      "triage_note": "",
+      "screenshot_count": 0,
+      "plan_id": "WF-10",
+      "created_at_beijing": "2026-12-08T17:18:02.308993+08:00"
+    }
+  ],
+  "baseline": {
+    "git_commit": "595b71e43aa22cac29efc23c045c907677d2d877",
+    "web_release": "/var/www/kapai001/releases/20261206-coop-formation-r2",
+    "api_services": "WorkingDirectory=/opt/kapai-api/releases/20261206-coop-formation\nId=kapai-api-prod.service\nActiveState=active\n\nWorkingDirectory=/opt/kapai-api/releases/20261206-coop-formation-r2\nId=kapai-api-coop-prod.service\nActiveState=active"
+  },
+  "source_sha256": {
+    "src/ui/ui_page.gd": "902d18e7b38bacb7a25cdabf1a89d0d3cc50c2a4301b22c57d814b051478ce69",
+    "src/ui/battle_screen.gd": "ec21ca96c658b3b3672108906c7e91af792b071f408538ab77f24f8e1ab0197a",
+    "src/ui/coop_page.gd": "bab5fafdaca7c827dfffca24fd4b56ba24642e0d55d2d513ed730a1d67ee8e80",
+    "src/ui/coop_battle_view.gd": "c0b3c4ee6169c0a9bb0be763895951c11e74648b5f28df4c81064aa19f2fa636",
+    "src/ui/coop_room_actions.gd": "18e73e198efbfbc0cf5ee89e59ca5544bab9fedd4ebb94e62acc95dc8aae483d",
+    "src/ui/experience_page.gd": "371aa5f40e879d5d567ca89ed537de0ad0063f9bcbdb14471f4aa7cdfa31507e",
+    "src/run/run_service.gd": "03b4f33c5a3786c44369e2a2a230909829c1918aec7a58076cfebe5baaa9dca6",
+    "src/run/campaign_service.gd": "d1089949db5f1f882d38b49d05610ffbedfc986e8c3b7ccdb8c6b3233cfa2829",
+    "src/run/run_node_service.gd": "c4741c86ddf90b052523af9443fde621e4d287201606f5dc408c026ecbe74d36",
+    "src/run/run_codec.gd": "5e12e34e29257f8c88a117a7fd349dcf9ac5c1973e69192458bba25eaf8fb671",
+    "src/run/run_state.gd": "01935a113447f26928dd7f2bd92291bd37b9bf9cdd7eb612c30f71da42c15b1f",
+    "src/coop/coop_battle.gd": "b2443e2dc8302119e55029fc4c0886f3dc807c1218505a9800672fa233cd4ac6",
+    "src/coop/coop_run.gd": "368aa9d59bedc6fab361add5ff7ee6b813c28713e6b729241daa676417c18908",
+    "src/coop/coop_checkpoint.gd": "d7299e9cbe858d931b112fdec844b7609df62d0d8f6896533360a03e01aa761b",
+    "src/coop/coop_lobby.gd": "c91d244c07d69a4fe15cca9171419d19a3829eb7447788a07e0c5f428fc3d4f7",
+    "server/kapai/feedback.py": "7300b49213e4c77eec2c0bf308751746ab5a3a9423b419596d35d14e67f40975",
+    "data/four_year/definitions/rulesets.json": "9963da7d4afbe52355c320b0078e120729b4891ab993e405e5eaa75da6f5abf0",
+    "docs/多人合作玩法契约.md": "635c66a43f83f6ac2779a255042faaca9f5703925c2c29c9f53435b685b4ba64",
+    "docs/多人联机接口与数据规范.md": "35d87e32e85cd49b9fca600b64fb4d923ee01955f48e86df0e6daca9f79e3a39"
+  },
+  "reviewed_existing_captures": [
+    {
+      "path": "artifacts/verification/coop-formation-20261206/screens/mobile-final/battle-(568, 320)-150.png",
+      "sha256": "6b111a8d943ca5effc8fd65c6223a42b4633955b48ee426f16bbf8e4ed22d603",
+      "status": "Historical release evidence visually inspected in planning; not a new reproduction."
+    },
+    {
+      "path": "artifacts/verification/coop-formation-20261206/screens/mobile-final/shop-(568, 320)-150.png",
+      "sha256": "293031bbcf7d4c085b7038ef29d2d645501c5c7b6f2701d16254097b443868ac",
+      "status": "Historical release evidence visually inspected in planning; not a new reproduction."
+    },
+    {
+      "path": "artifacts/verification/coop-formation-20261206/screens/mobile-final/route-(568, 320)-150.png",
+      "sha256": "d53395c7117eadfa47c35d0cbf1596415370741bc008ca78e327e4040a461312",
+      "status": "Historical release evidence visually inspected in planning; not a new reproduction."
+    }
+  ],
+  "verification_limits": [
+    "No game or API code changed.",
+    "No new gameplay reproduction, automated gameplay suite, load test or public release performed.",
+    "Triage state is database state and does not prove whether a report reproduces."
+  ]
+}

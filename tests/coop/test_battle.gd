@@ -17,6 +17,7 @@ func _test() -> void:
 		quit(1)
 		return
 	_catalog = loaded.data
+	_test_end_action_v2()
 	_test_two_seats()
 	_test_choices()
 	_test_retirement()
@@ -29,6 +30,44 @@ func _test() -> void:
 	print("COOP_TEST_COMMANDS=", JSON.stringify(_command_trace))
 	print("Coop G3 battle: %d checks, %d failures" % [_checks, _failures.size()])
 	quit(0 if _failures.is_empty() and _checks > 0 else 1)
+
+
+func _test_end_action_v2() -> void:
+	for count in [2, 3, 4]:
+		var battle := _open("FY_B1", ["P01", "P02", "P03", "P04"].slice(0, count), ["R3-C-01", "R3-C-01", "R3-C-01", "R3-C-01"].slice(0, count))
+		battle._end_action_version = 2
+		var original := battle._rng_state.duplicate(true)
+		var hand: String = battle.view(1).personal.hand[0].card_id
+		battle._seats[0].retained_card_ids = [hand]
+		battle = _submit(battle, 1, ActionDraft.new(&"end_turn"))
+		_check(battle.view(1).can_cancel_end and battle._ended[1].has(hand), "ended seat exposes cancel and frozen retention")
+		var other := battle._seats[1].duplicate(true)
+		battle = _submit(battle, 1, ActionDraft.new(&"cancel_end_turn"))
+		_check(not battle._ended.has(1) and battle._rng_state == original and battle._seats[1] == other, "cancel clears only its lock and retention without RNG or teammate mutation")
+		_check(not battle.submit(1, ActionDraft.new(&"cancel_end_turn")).ok, "second cancellation is rejected")
+		_check(not battle.submit(2, ActionDraft.new(&"cancel_end_turn")).ok, "cannot cancel another seat")
+		_check(not battle.submit(1, ActionDraft.new(&"end_turn", {"retained_card_ids": ["expired"]})).ok, "retention is revalidated after cancel")
+		for seat in range(1, count):
+			battle = _submit(battle, seat, ActionDraft.new(&"end_turn"))
+		var unchanged := battle._shared.duplicate(true)
+		var ended := battle._ended.duplicate(true)
+		var missing := battle.submit(count, ActionDraft.new(&"end_turn"))
+		_check(not missing.ok and missing.error.code == &"ROUND_END_CONFIRMATION_REQUIRED", "last seat always requires explicit confirmation")
+		_check(battle._shared == unchanged and battle._ended == ended and battle._rng_state == original, "missing confirmation is entirely atomic")
+		_check(battle.view(count).last_to_end, "last live seat is identified from authoritative state")
+		# The cancellation wins this ordering; the following confirmed end is now an ordinary lock.
+		battle = _submit(battle, 1, ActionDraft.new(&"cancel_end_turn"))
+		battle = _submit(battle, count, ActionDraft.new(&"end_turn", {"confirm_round_end": true}))
+		_check(battle.view(1).round_index == 1, "a confirmation cannot bypass a preceding cancellation")
+		var finished := battle.submit(1, ActionDraft.new(&"end_turn", {"confirm_round_end": true}))
+		_check(finished.ok, "last seat confirms after competing cancel")
+		if finished.ok:
+			battle = finished.data.battle
+			_check(battle.view(1).round_index == 2 and _event_count(finished.data.events, &"ddl_ticked") == 1, "round and DDL advance exactly once")
+			_check(not battle.submit(count, ActionDraft.new(&"cancel_end_turn")).ok, "a committed round cannot be cancelled")
+	var legacy := _open("FY_B1", ["P01", "P04"], ["R3-C-01", "R3-C-01"])
+	legacy = _end_round(legacy, 2)
+	_check(legacy.view(1).round_index == 2 and not legacy.view(1).can_cancel_end, "legacy battles retain their original automatic round settlement")
 
 
 func _test_two_seats() -> void:

@@ -267,9 +267,15 @@ static func decode_session(snapshot: Variant, catalog: ContentDB) -> GameResult:
 	session.revision = data.revision
 	session.random_snapshot = data.random_state.duplicate(true)
 	if data.payload.battle != null:
-		var battle_result := BattleCodec.decode(data.payload.battle, catalog)
+		var rules: Dictionary = catalog.get_definition("ruleset", run_result.data.ruleset_id).data
+		var battle_result := BattleCodec.decode(data.payload.battle, catalog, RelicCapacity.limit(run_result.data, rules))
 		if not battle_result.ok:
 			return battle_result
+		var expected_relics: Array = run_result.data.relics.duplicate(true)
+		expected_relics.sort_custom(func(a, b): return int(a.slot) < int(b.slot))
+		var expected_ids: Array = expected_relics.map(func(relic): return str(relic.definition_id))
+		if battle_result.data.relics != expected_ids:
+			return _error(GameConstants.ERROR_SAVE_CORRUPT, ["run and battle relic inventories disagree"])
 		session.battle = battle_result.data
 	if data.payload.terminal_summary != null:
 		var summary_result := RunCodec.decode_summary(data.payload.terminal_summary)

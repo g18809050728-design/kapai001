@@ -30,6 +30,7 @@ var awaiting_ending: bool
 var ending_draft: Dictionary
 var campaign: Dictionary
 var coop_used_services := {}
+var relic_capacity_version := 1
 
 
 func _init(values: Dictionary = {}) -> void:
@@ -38,6 +39,7 @@ func _init(values: Dictionary = {}) -> void:
 	ruleset_id = values.get("ruleset_id", "")
 	difficulty = values.get("difficulty", "normal")
 	manifest_id = values.get("manifest_id", "")
+	relic_capacity_version = int(values.get("relic_capacity_version", 1))
 	term = values.get("term", 1)
 	money = values.get("money", 0)
 	vitality = values.get("vitality", 0)
@@ -129,6 +131,8 @@ func to_dictionary() -> Dictionary:
 	}
 	if not campaign.is_empty():
 		data["campaign"] = campaign.duplicate(true)
+	if relic_capacity_version != 1:
+		data["relic_capacity_version"] = relic_capacity_version
 	return data
 
 
@@ -167,6 +171,8 @@ func next_instance_id(prefix: String) -> String:
 
 func validate(relic_slots: int = 2147483647) -> Array[String]:
 	var issues: Array[String] = []
+	if relic_capacity_version not in [1, 2] or (relic_capacity_version == 2 and manifest_id != RelicPilot.ROSTER):
+		issues.append("unknown or inapplicable relic capacity capability")
 	if (
 		run_id.is_empty()
 		or character_id.is_empty()
@@ -195,7 +201,7 @@ func validate(relic_slots: int = 2147483647) -> Array[String]:
 		)
 		_validate_instance_sequence(str(relic.get("relic_id", "")), issues)
 		var slot := int(relic.get("slot", -1))
-		if slot < 0 or slot >= relic_slots or occupied_slots.has(slot):
+		if slot < 0 or (relic_slots >= 0 and slot >= relic_slots) or occupied_slots.has(slot):
 			issues.append("run relic slot is invalid or repeated")
 		occupied_slots[slot] = true
 		if (
@@ -203,7 +209,7 @@ func validate(relic_slots: int = 2147483647) -> Array[String]:
 			or int(relic.get("acquired_order", 0)) >= next_instance_seq
 		):
 			issues.append("run relic acquired_order is invalid")
-	if relics.size() > relic_slots:
+	if relic_slots >= 0 and relics.size() > relic_slots:
 		issues.append("run relic capacity exceeded")
 	var node_ids := {}
 	var max_term := 1

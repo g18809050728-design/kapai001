@@ -1,5 +1,13 @@
 # Agent 工作约定
 
+2026-12-10 名词解释阅读（§0.20.111 / UIR-105）：同一介绍内「卡牌效果／名词解释」页签取代底部展开框；词条逐项排版、完整滚动、独立恢复阅读位置，I 原位固定保持，触屏遮罩点击顺序已修复。公网 Web 已发布 `20261210-card-glossary-navigation`，上一版 `20261210-card-introduction` 保留；API／数据库未变。无头和原生各 707 项、固定回归 180 项通过；浏览器加载仍崩溃复位，未记作浏览器内验收通过。[设计](docs/plans/2026-12-10-card-glossary-navigation.md) · [实渲、实测与回滚](artifacts/verification/card-glossary-navigation-20261210/README.md)。
+
+2026-12-10 卡牌介绍层级（§0.20.110 / UIR-104）：牌名加粗独占一行，去掉重复和列表序号，类型／当前费用／作用目标分组，效果逐条换行，词条使用绘制箭头和整行开关；I 原位固定保持。公网 Web 已发布 `20261210-card-introduction`，API／数据库未变，上一版 `20261210-card-inline-pin` 保留。[设计](docs/plans/2026-12-10-card-introduction.md) · [实渲与验收边界](artifacts/verification/card-introduction-20261210/README.md)。
+
+2026-12-10 卡牌介绍修正（§0.20.109 / UIR-103）：共享卡牌右上角「详情」按钮已删除。桌面 I 直接固定原介绍节点和位置，保留滚动、词条与焦点；再次 I／Esc 关闭。公网 Web 为 `20261210-card-inline-pin`，上一版 `20261210-unlimited-relics` 保留；API／数据库未变。[实测与浏览器限制](artifacts/verification/card-inline-pin-20261210/README.md)。
+
+2026-12-10 每周反馈修复：公网 Web 与两项 API 已发布 `20261210-weekly-feedback`；后续无限饰品与 UI 修复发布 `20261210-unlimited-relics`，数据库仍为 `0012_coop_room_name`。新开合作局冻结 `end_action_version=2`（结束撤销和最后一席确认），旧日志／检查点缺字段保持能力 1，持久化 attach 回执不添加展示字段。快捷信号不进入领域日志。饰品能力2已取消数量上限；新正式单人局和新合作局全部装备，旧合作局能力1仍为三槽。新规则、兼容和界面见[计划](docs/plans/2026-12-10-unlimited-relics-ui.md)。[实测、边界与回滚](artifacts/verification/weekly-feedback-20261210/README.md)；原容量、自然浏览器四年、实体手机出口保留，未据本批标通过。
+
 2026-11-28 手机横屏战斗（§0.20.91 / UIR-097）：手机以横屏游玩为主，竖屏显示转向提示并保留对局。横屏战斗使用正式骨架部件范围适配角色和敌怪，提升高分屏清晰度并重排战斗字和 HUD。UIR-096 的竖屏入口由本条更新。[设计与验证](docs/plans/2026-11-28-landscape-battle.md)
 
 2026-11-27 手机 Web 全屏、滚动与首次教程（§0.20.86 / UIR-093）：手机端移除退出游戏与退出全屏按钮，保留账号退出；地图和图鉴可用手指拖动，拖动不误触节点或卡片，局内地图保持只读。仅公网首次成功开局自动弹出教程，复用现有档案字段；本地、继续冒险和后续开局不自动弹出，主菜单仍可重看。见[设计与验证](docs/plans/2026-11-27-mobile-touch-first-play-design.md)。

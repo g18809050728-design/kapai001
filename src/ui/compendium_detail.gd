@@ -204,7 +204,7 @@ func show_entry(id: String) -> void:
 		add_text(_words, CompendiumText.relic_text(entry), 17, UiStyle.CREAM)
 		add_text(_words, "获取方式", 20, UiStyle.BRASS)
 		add_text(_words, CompendiumText.relic_source(entry), 16, UiStyle.CREAM)
-		add_text(_words, "只在佩戴时生效 · 同时最多装备三件", 14, Color("aebcc2"))
+		add_text(_words, "获取后装备生效 · 正式新局无数量上限 · 同名唯一", 14, Color("aebcc2"))
 	else:
 		_actor = BattleActorView.new()
 		_actor.fit_mobile_stage = UiStyle.web_touch

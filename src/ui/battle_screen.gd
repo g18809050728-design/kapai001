@@ -59,10 +59,13 @@ var _hover_rich_body: RichTextLabel
 var _hover_scroll: ScrollContainer
 var _hover_hint: Label
 var _glossary_toggle: Button
+var _effect_tab: Button
 var _glossary_box: PanelContainer
 var _glossary_scroll: ScrollContainer
 var _glossary_body: RichTextLabel
 var _glossary_open := false
+var _glossary_term := ""
+var _detail_mouse_controls: HBoxContainer
 var _glossary_uid := ""
 var _glossary_plain := ""
 var _hover_render_key := ""
@@ -855,7 +858,11 @@ func _update_hover_window() -> void:
 	else:
 		_place_hover_panel()
 	width = _hover_panel.size.x
-	_hover_title.size.x = width - 32 * factor - (58 if UiStyle.web_touch else 0)
+	height = _hover_panel.size.y
+	_hover_title.size.x = width - 32 * factor - (58 if UiStyle.web_touch else (112 if card_detail else 0))
+	if is_instance_valid(_detail_mouse_controls):
+		_detail_mouse_controls.visible = card_detail
+		_detail_mouse_controls.position = Vector2(width - 112, 4)
 	_hover_meta.size.x = width - 32 * factor
 	var text := str(target.get("detail" if card_detail else "body", ""))
 	if card_detail:
@@ -867,19 +874,19 @@ func _update_hover_window() -> void:
 			_hover_render_key = render_key
 			_hover_highlight_terms = UiContentText.glossary_terms(glossary_text)
 			_hover_highlight_segments = UiContentText.highlight_segments(text, _hover_highlight_terms)
-			UiContentText.render_highlight_segments(_hover_rich_body, _hover_highlight_segments)
+			UiContentText.render_highlight_segments(_hover_rich_body, _hover_highlight_segments, true)
 			_hover_scroll.scroll_vertical = 0
 		var glossary_uid := str(target.get("uid", ""))
 		if glossary_uid != _glossary_uid:
 			_glossary_uid = glossary_uid
 			_glossary_open = false
+			_glossary_term = ""
 		_glossary_plain = glossary_text
 		var glossary_key := "%s|%d" % [glossary_uid, glossary_text.hash()]
 		if glossary_key != _glossary_render_key:
 			_glossary_render_key = glossary_key
 			_glossary_highlight_segments = UiContentText.glossary_segments(glossary_text, _hover_highlight_terms)
-			UiContentText.render_highlight_segments(_glossary_body, _glossary_highlight_segments)
-		if _glossary_scroll.scroll_vertical != 0 and not _glossary_open:
+			CardIntroduction.render_glossary(_glossary_body, glossary_text)
 			_glossary_scroll.scroll_vertical = 0
 	else:
 		_hover_body.visible = true
@@ -899,17 +906,16 @@ func _update_hover_window() -> void:
 		_glossary_highlight_segments.clear()
 	_layout_hover_sections(width, height, factor, card_detail)
 	var has_glossary := card_detail and not _glossary_plain.strip_edges().is_empty()
-	var glossary_action := "收起" if _glossary_open else "展开"
 	if card_detail:
 		if pinned:
 			_hover_hint.text = (
-				"点名词解释%s · I 取消固定" % glossary_action
+				"滚轮阅读 · I 取消固定"
 				if has_glossary
 				else "已固定 · 滚轮阅读 · I 取消固定"
 			)
 		else:
 			_hover_hint.text = (
-				"点名词解释%s · I 固定介绍" % glossary_action
+				"点词可查解释 · I 固定介绍"
 				if has_glossary
 				else "移开收起 · I 固定介绍"
 			)
@@ -926,42 +932,56 @@ func _layout_hover_sections(width: float, height: float, factor: float, card_det
 	var hint_top := height - (12.0 if UiStyle.web_touch else 22.0 * factor)
 	_hover_hint.position = Vector2(content_left, hint_top)
 	_hover_hint.size.x = content_width
-	var toggle_height := UiStyle.MOBILE_TARGET if UiStyle.web_touch else maxf(32.0, 32.0 * factor)
-	var toggle_top := hint_top - toggle_height - 4.0 * factor
+	var toggle_height := UiStyle.MOBILE_TARGET if UiStyle.web_touch else maxf(44.0, 32.0 * factor)
+	var toggle_top := content_top
 	var body_bottom := hint_top - 8.0 * factor
 	var has_glossary := card_detail and not _glossary_plain.strip_edges().is_empty()
 	if has_glossary:
 		_glossary_toggle.visible = true
-		_glossary_toggle.position = Vector2(content_left, toggle_top)
-		_glossary_toggle.size = Vector2(content_width, toggle_height)
-		_glossary_toggle.text = ("▾  名词解释" if _glossary_open else "▸  名词解释")
-		body_bottom = toggle_top - 8.0 * factor
-		if _glossary_open:
-			var available := maxf(0.0, toggle_top - 8.0 * factor - content_top)
-			var glossary_height := minf(150.0 * factor, maxf(64.0 * factor, available * 0.45))
-			glossary_height = minf(glossary_height, maxf(0.0, available - 72.0 * factor))
-			_glossary_box.visible = glossary_height > 0
-			if _glossary_box.visible:
-				_glossary_box.position = Vector2(content_left, toggle_top - glossary_height - 6.0 * factor)
-				_glossary_box.size = Vector2(content_width, glossary_height)
-				body_bottom = _glossary_box.position.y - 8.0 * factor
-		else:
-			_glossary_box.visible = false
+		_effect_tab.visible = true
+		var tab_width := (content_width - 8) * .5
+		_effect_tab.position = Vector2(content_left, toggle_top)
+		_effect_tab.size = Vector2(tab_width, toggle_height)
+		_glossary_toggle.position = Vector2(content_left + tab_width + 8, toggle_top)
+		_glossary_toggle.size = Vector2(tab_width, toggle_height)
+		_glossary_toggle.text = "名词解释"
+		CardIntroduction.style_reading_tab(_glossary_toggle, _glossary_open)
+		CardIntroduction.style_reading_tab(_effect_tab, not _glossary_open)
+		content_top = toggle_top + toggle_height + 8
+		_glossary_box.visible = _glossary_open
+		_glossary_box.position = Vector2(content_left, content_top)
+		_glossary_box.size = Vector2(content_width, maxf(40, body_bottom - content_top))
 	else:
 		_glossary_toggle.visible = false
+		_effect_tab.visible = false
 		_glossary_box.visible = false
+	_hover_scroll.visible = not has_glossary or not _glossary_open
 	_hover_scroll.position = Vector2(content_left, content_top)
 	_hover_scroll.size = Vector2(content_width, maxf(40.0 * factor, body_bottom - content_top))
 	_hover_body.custom_minimum_size.x = _hover_scroll.size.x - 16
 	_hover_rich_body.custom_minimum_size.x = _hover_scroll.size.x - 16
 
 
+func _open_card_term(term: Variant) -> void:
+	_glossary_term = str(term)
+	_glossary_open = true
+	_update_hover_window()
+	_reveal_card_term(_glossary_term)
+
+
+func _reveal_card_term(term: String) -> void:
+	var uid := _glossary_uid
+	for frame in 3:
+		await get_tree().process_frame
+	if is_inside_tree() and uid == _glossary_uid and _glossary_open and term == _glossary_term:
+		_glossary_scroll.scroll_vertical = CardIntroduction.term_offset(_glossary_body, term)
+
+
 func _toggle_glossary() -> void:
+	_glossary_term = ""
 	if _glossary_plain.strip_edges().is_empty():
 		return
 	_glossary_open = not _glossary_open
-	if _glossary_open:
-		_glossary_scroll.scroll_vertical = 0
 	_update_hover_window()
 
 
@@ -972,19 +992,25 @@ func _is_card_detail(target: Dictionary) -> bool:
 func _place_card_detail(target: Dictionary) -> void:
 	var inverse := _stage.get_global_transform_with_canvas().affine_inverse()
 	var bounds: Rect2 = inverse * target.get("rect", Rect2())
-	var gap := 14.0 / maxf(.1,_stage.scale.x)
-	var left_space := bounds.position.x - gap - 12
-	var right_space := _stage.size.x - bounds.end.x - gap - 12
-	var use_right := right_space >= left_space
-	var width := minf(_hover_panel.size.x, maxf(left_space, right_space))
-	if width < 160:
+	var gap := 12.0 / maxf(.1, _stage.scale.x)
+	# Reading windows stay above the complete hand and action envelope, including
+	# raised cards. Increasing text size adds scrolling, never overlap with play.
+	var top := UiRunToolbar.HEIGHT / maxf(.1, _stage.scale.y) + 12
+	var bottom := _hand_top - 12
+	for card in _hand_cards:
+		if is_instance_valid(card) and card.is_visible_in_tree():
+			bottom = minf(bottom, (inverse * card.get_global_rect()).position.y - 8)
+	var available := Rect2(12, top, _stage.size.x - 24, maxf(0, bottom - top))
+	if available.size.y < 130:
 		_hover_panel.visible = false
 		return
-	_hover_panel.size.x = width
-	var x := bounds.end.x + gap if use_right else bounds.position.x - gap - width
-	var top := 12.0 if _compact_layout else 76.0
-	var y := clampf(bounds.position.y, top, maxf(top, _stage.size.y - _hover_panel.size.y - 12))
-	_hover_panel.position = Vector2(x, y)
+	var width := minf(_hover_panel.size.x, available.size.x)
+	var height := minf(_hover_panel.size.y, available.size.y)
+	var right := bounds.end.x + gap
+	var left := bounds.position.x - gap - width
+	var x := right if right + width <= available.end.x else left
+	_hover_panel.size = Vector2(width, height)
+	_hover_panel.position = Vector2(clampf(x, available.position.x, available.end.x - width), available.end.y - height)
 
 
 func _place_hover_panel() -> void:
@@ -1110,7 +1136,7 @@ func _offer_card_hover_target(card: UiOfferCard) -> Dictionary:
 		"title": UiStyle.label(card.definition_id),
 		"meta": "%s · 专注 %s" % [UiStyle.label(str(detail.get("type", ""))), detail.get("cost", 0)],
 		"body": UiContentText.card_summary(detail),
-		"detail": UiStyle.label(card.definition_id) + "\n" + UiContentText.describe_battle_card(detail),
+		"detail": CardIntroduction.body_text(detail, UiContentText.describe_battle_card(detail)),
 		"glossary": UiContentText.describe_battle_card_glossary(detail),
 		"terms": [], "rect": _visible_card_rect(card),
 	}
@@ -1174,7 +1200,7 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 		"meta": meta,
 		"body": effect_text if reason.is_empty() else "无法打出：" + reason,
 		"summary": summary,
-		"detail": UiStyle.label(definition_id) + "\n" + body,
+		"detail": CardIntroduction.body_text(detail_data, body),
 		"glossary": UiContentText.describe_battle_card_glossary(detail_data),
 		"terms": terms,
 		"rect": _visible_card_rect(card),
@@ -1189,6 +1215,7 @@ func _show_card_preview(pinned: bool) -> void:
 func close_card_preview() -> void:
 	super.close_card_preview()
 	_pinned_card_detail = {}
+	_glossary_term = ""
 	_card_hover_uid = ""
 	_card_hover_elapsed = 0.0
 	_glossary_open = false

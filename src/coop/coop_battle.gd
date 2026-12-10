@@ -11,6 +11,7 @@ var _shared := {}
 var _seats: Array[Dictionary] = []
 var _rng_state := {}
 var _ended := {}
+var _end_action_version := 1
 var _intent_targets := {}
 var _random_targets := false
 var _erosion_owners := {}
@@ -75,11 +76,22 @@ func submit(seat_no: int, draft: ActionDraft) -> GameResult:
 
 func _apply(seat_no: int, draft: ActionDraft, events: Array[RuleEvent]) -> GameResult:
 	var state := _project(seat_no)
+	if draft.type == &"cancel_end_turn":
+		_ended.erase(seat_no)
+		_engine._add_event(events, "seat_resumed_action", state.player.entity_id, [], {"seat_no": seat_no})
+		return GameResult.success(null)
 	if draft.type == GameConstants.ACTION_END_TURN:
+		if _end_action_version >= 2 and draft.payload.has("confirm_round_end") and not draft.payload.confirm_round_end is bool:
+			return _error(&"INVALID_COMMAND", "coop.battle.confirm_type")
+		if _end_action_version >= 2 and _last_to_end(seat_no) and draft.payload.get("confirm_round_end") != true:
+			return _error(&"ROUND_END_CONFIRMATION_REQUIRED", "coop.battle.confirm_round_end")
 		var rules := _engine._loaded_ruleset()
 		if not rules.ok:
 			return rules
-		var retained := _engine._end_turn_retention(state, draft.payload, rules.data)
+		var retention_payload := draft.payload.duplicate(true)
+		if _end_action_version >= 2:
+			retention_payload.erase("confirm_round_end")
+		var retained := _engine._end_turn_retention(state, retention_payload, rules.data)
 		if not retained.ok:
 			return retained
 		_ended[seat_no] = retained.data
@@ -301,9 +313,22 @@ func _gate(seat_no: int, draft: ActionDraft) -> GameResult:
 		return GameResult.success(null)
 	if draft.type == GameConstants.ACTION_CONFIRM_CHOICE:
 		return _error(&"STALE_PHASE", "coop.battle.no_choice")
+	if draft.type == &"cancel_end_turn":
+		if not draft.payload.is_empty():
+			return _error(&"INVALID_COMMAND", "coop.battle.cancel_payload")
+		if _end_action_version < 2 or not _ended.has(seat_no) or not seat_no in _living():
+			return _error(&"SEAT_ACTION_CLOSED", "coop.battle.cancel_closed")
+		return GameResult.success(null)
 	if int(_seats[seat_no - 1].player.vitality) == 0 or _ended.has(seat_no):
 		return _error(&"SEAT_ACTION_CLOSED", "coop.battle.seat_closed")
 	return GameResult.success(null)
+
+
+func _last_to_end(seat_no: int) -> bool:
+	for number in _living():
+		if number != seat_no and not _ended.has(number):
+			return false
+	return true
 
 
 func _settle(resolved_by: int, events: Array[RuleEvent]) -> GameResult:
@@ -479,6 +504,9 @@ func view(seat_no: int, live: bool = true) -> Dictionary:
 		"personal": personal,
 	}
 	if live:
+		result["end_action_version"] = _end_action_version
+		result["can_cancel_end"] = _end_action_version >= 2 and _ended.has(seat_no) and seat_no in _living() and _pending_seat == 0 and _outcome.is_empty()
+		result["last_to_end"] = _end_action_version >= 2 and not _ended.has(seat_no) and seat_no in _living() and _last_to_end(seat_no)
 		var rules := _engine._loaded_ruleset()
 		result["status_rules"] = rules.data.get("statuses", {}) if rules.ok else {}
 		result["statuses"] = _display_statuses(_shared.get("statuses", []))
@@ -519,6 +547,7 @@ func _copy() -> CoopBattle:
 	work._seats.assign(_seats.duplicate(true))
 	work._rng_state = _rng_state.duplicate(true)
 	work._ended = _ended.duplicate(true)
+	work._end_action_version = _end_action_version
 	work._intent_targets = _intent_targets.duplicate()
 	work._random_targets = _random_targets
 	work._erosion_owners = _erosion_owners.duplicate()

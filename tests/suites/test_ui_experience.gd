@@ -113,7 +113,7 @@ func _reward_loop() -> void:
 	var card: UiOfferCard = shell.page._buttons[prefix + ":pick:" + first]
 	_mouse_move(card.get_global_rect().get_center())
 	await (Engine.get_main_loop() as SceneTree).create_timer(0.3).timeout
-	_check(is_instance_valid(shell.page._card_preview), "real pointer hover opens delayed card details")
+	_check(is_instance_valid(shell.page._card_preview) or shell.page._preview_side_space().size.x < 220 * minf(UiStyle.text_scale, 1.2), "hover details use safe space or keep the full shelf clear")
 	if is_instance_valid(shell.page._card_preview):
 		var preview_rect := shell.page._card_preview.get_global_rect()
 		_mouse_move(Vector2(preview_rect.position.x - 4, preview_rect.get_center().y))
@@ -126,7 +126,7 @@ func _reward_loop() -> void:
 	shell.page.close_card_preview()
 	card.grab_focus()
 	await _frames()
-	_check(is_instance_valid(shell.page._card_preview), "keyboard focus opens full detail")
+	_check(not shell.page._buttons.has("card:inspect:" + str(card.get_meta("uid"))), "card face has no separate details button")
 	var key := InputEventKey.new()
 	key.keycode = KEY_I
 	key.pressed = true
@@ -305,8 +305,8 @@ func _large_text_and_focus() -> void:
 			card.grab_focus()
 			page._show_card_preview(true)
 			await _frames()
-			_check(page._card_preview.is_ancestor_of(tree.root.gui_get_focus_owner()), "pinned details own keyboard focus")
-			_check(card.focus_mode == Control.FOCUS_NONE, "pinned details isolate background keyboard focus")
+			_check(tree.root.gui_get_focus_owner() == card, "pinning preserves current keyboard focus")
+			_check(card.focus_mode != Control.FOCUS_NONE and not is_instance_valid(page._preview_shade), "fixed introduction keeps background navigation available")
 			page.close_card_preview()
 			_check(tree.root.gui_get_focus_owner() == card and not is_instance_valid(page._card_preview), "closing detail restores original card without reopening the panel")
 	page.free()

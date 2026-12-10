@@ -133,6 +133,7 @@ func _hover_window() -> void:
 	stage.add_child(panel)
 	page._hover_panel = panel
 	page._hover_title = _text(panel, Rect2(Vector2(16, 10) * factor, Vector2(328, 28) * factor), "", roundi(19 * factor), LIGHT)
+	page._hover_title.add_theme_font_override("font", UiPage.CardIntroduction.bold_font())
 	page._hover_meta = _text(panel, Rect2(Vector2(16, 38) * factor, Vector2(328, 22) * factor), "", roundi(13 * factor), Color("e5c894"))
 	page._hover_scroll = ScrollContainer.new()
 	page._hover_scroll.position = Vector2(16, 62) * factor
@@ -157,15 +158,16 @@ func _hover_window() -> void:
 	page._hover_rich_body.scroll_active = false
 	page._hover_rich_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page._hover_rich_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	page._hover_rich_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	page._hover_rich_body.mouse_filter = Control.MOUSE_FILTER_STOP
+	page._hover_rich_body.meta_clicked.connect(page._open_card_term)
 	page._hover_rich_body.add_theme_font_size_override("normal_font_size", roundi(16 * factor))
 	page._hover_rich_body.add_theme_color_override("default_color", LIGHT)
-	page._hover_rich_body.add_theme_constant_override("line_separation", 0)
+	page._hover_rich_body.add_theme_constant_override("line_separation", 3)
 	page._hover_rich_body.visible = false
 	page._hover_scroll.add_child(page._hover_rich_body)
-	page._glossary_toggle = Button.new()
+	page._glossary_toggle = UiPage.CardIntroduction.DisclosureButton.new()
 	page._glossary_toggle.name = "CardGlossaryToggle"
-	page._glossary_toggle.text = "▸  名词解释"
+	page._glossary_toggle.text = "名词解释"
 	page._glossary_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	page._glossary_toggle.focus_mode = Control.FOCUS_ALL
 	page._glossary_toggle.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -173,24 +175,26 @@ func _hover_window() -> void:
 	page._glossary_toggle.add_theme_color_override("font_color", Color("e5c894"))
 	page._glossary_toggle.add_theme_color_override("font_hover_color", LIGHT)
 	page._glossary_toggle.add_theme_color_override("font_pressed_color", LIGHT)
-	page._glossary_toggle.tooltip_text = "展开或收起这张牌的名词解释"
+	page._glossary_toggle.tooltip_text = "查看这张牌的名词解释"
 	page._glossary_toggle.visible = false
-	UiStyle.button_skin(page._glossary_toggle, "quiet", true)
-	page._glossary_toggle.pressed.connect(page._toggle_glossary)
+	UiPage.CardIntroduction.style_action(page._glossary_toggle, true)
+	page._glossary_toggle.pressed.connect(func():
+		if not page._glossary_open:
+			page._toggle_glossary())
 	panel.add_child(page._glossary_toggle)
+	page._effect_tab = UiPage.CardIntroduction.DisclosureButton.new()
+	page._effect_tab.name = "CardEffectTab"
+	page._effect_tab.text = "卡牌效果"
+	page._effect_tab.visible = false
+	page._effect_tab.pressed.connect(func():
+		if page._glossary_open:
+			page._toggle_glossary())
+	panel.add_child(page._effect_tab)
 	page._glossary_box = PanelContainer.new()
 	page._glossary_box.name = "CardGlossaryBox"
 	page._glossary_box.mouse_filter = Control.MOUSE_FILTER_STOP
 	page._glossary_box.visible = false
-	var glossary_style := UiStyle.box(Color("0d1b22"))
-	glossary_style.border_color = Color("5d747e")
-	glossary_style.set_border_width_all(1)
-	glossary_style.set_corner_radius_all(4)
-	glossary_style.set_content_margin_all(roundi(7 * factor))
-	glossary_style.shadow_color = Color(0, 0, 0, 0.24)
-	glossary_style.shadow_size = 5
-	glossary_style.shadow_offset = Vector2(0, 2)
-	page._glossary_box.add_theme_stylebox_override("panel", glossary_style)
+	page._glossary_box.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	panel.add_child(page._glossary_box)
 	page._glossary_scroll = ScrollContainer.new()
 	page._glossary_scroll.name = "CardGlossaryScroll"
@@ -207,10 +211,24 @@ func _hover_window() -> void:
 	page._glossary_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page._glossary_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page._glossary_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	page._glossary_body.add_theme_font_size_override("normal_font_size", roundi(14 * factor))
+	page._glossary_body.add_theme_font_size_override("normal_font_size", roundi(15 * factor))
 	page._glossary_body.add_theme_color_override("default_color", Color("cfe0d6"))
-	page._glossary_body.add_theme_constant_override("line_separation", 0)
+	page._glossary_body.add_theme_constant_override("line_separation", 5)
 	page._glossary_scroll.add_child(page._glossary_body)
+	if not UiStyle.web_touch:
+		var controls := HBoxContainer.new()
+		page._detail_mouse_controls = controls
+		panel.add_child(controls)
+		for action: String in ["固定", "关闭"]:
+			var button := Button.new()
+			button.text = action
+			UiStyle.compact_button(button, 12, 44, 44)
+			controls.add_child(button)
+			button.pressed.connect(func():
+				if action == "关闭":
+					page.close_card_preview()
+				else:
+					page._pin_card_detail(page._hover_target))
 	page._hover_hint = _text(panel, Rect2(Vector2(16, 146) * factor, Vector2(328, 16) * factor), "I 查看详情", roundi(12 * factor), Color("f1c989"), HORIZONTAL_ALIGNMENT_RIGHT)
 
 

@@ -365,13 +365,15 @@ func _grant_relic(
 ) -> GameResult:
 	if not _catalog.get_definition("relic", definition_id).ok:
 		return _error(GameConstants.ERROR_CONTENT_INVALID, "run.event.relic_unknown")
+	var slots := int(_rules(state).run.relic_slots)
+	if slots < 0 and not replace_id.is_empty():
+		return _error(GameConstants.ERROR_INVALID_ARGUMENT, "run.relic.replacement_unavailable")
 	for relic in state.relics:
 		if relic.definition_id == definition_id:
 			state.money += fallback_money
 			return GameResult.success(true)
-	var slots := int(_rules(state).run.relic_slots)
 	var slot := -1
-	if state.relics.size() >= slots:
+	if RelicCapacity.full(state.relics.size(), slots):
 		for relic in state.relics:
 			if relic.relic_id == replace_id:
 				slot = int(relic.slot)
@@ -381,7 +383,7 @@ func _grant_relic(
 			return _error(GameConstants.ERROR_LIMIT_REACHED, "run.relic.replacement_required")
 	else:
 		var occupied: Array = state.relics.map(func(relic): return int(relic.slot))
-		for index in range(slots):
+		for index in range(state.relics.size() + 1 if slots < 0 else slots):
 			if not occupied.has(index):
 				slot = index
 				break
@@ -440,7 +442,7 @@ func _card(state: RunState, id: String) -> Dictionary:
 
 func _rules(state: RunState) -> Dictionary:
 	var result := _catalog.get_definition("ruleset", state.ruleset_id)
-	return result.data if result.ok else {}
+	return RelicCapacity.rules_for(state, result.data) if result.ok else {}
 
 
 func _error(code: StringName, key: String) -> GameResult:

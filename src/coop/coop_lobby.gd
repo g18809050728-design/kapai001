@@ -218,7 +218,7 @@ func _start(allocation: Dictionary, now: int) -> Dictionary:
 	var characters: Array[String] = []
 	for seat_no in roster:
 		characters.append(_seats[seat_no].character_id)
-	var started := CoopRun.start(_catalog, allocation.match_id, allocation.seed, characters, roster, allocation.get("random_targets") == true)
+	var started := CoopRun.start(_catalog, allocation.match_id, allocation.seed, characters, roster, allocation.get("random_targets") == true, int(allocation.get("end_action_version", 1)), int(allocation.get("relic_capacity_version", 1)))
 	if not started.ok:
 		return CoopProtocol.failure(str(started.error.code), _revision)
 	_match = started.data
@@ -269,7 +269,7 @@ func _apply_match_command(seat_no: int, command: Dictionary, now: int) -> Dictio
 		return {"accepted": true, "revision": _revision}
 	var index := _roster.find(seat_no) + 1
 	var payload: Dictionary = command.payload.duplicate(true)
-	if command.action == "battle.action" and command.expected_revision != _revision:
+	if command.action == "battle.action" and command.expected_revision != _revision 			and not (_match._end_action_version >= 2 and command.payload.get("type") in ["end_turn", "cancel_end_turn"]):
 		var quote := _match.preview(index, payload)
 		if (
 			not quote.ok or not quote.data.can_submit or payload.get("preview_id") != quote.data.preview_id

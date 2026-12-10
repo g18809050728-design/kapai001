@@ -83,8 +83,57 @@ class AuthorityTest(unittest.TestCase):
     def submit(self, account, command, generation=None):
         return self.rpc(
             "submit", account, generation=generation or self.generation[account],
-            command=command, start={"match_id": str(UUID(int=900)), "seed": "42"},
+            command=command, start={"match_id": str(UUID(int=900)), "seed": "42", **getattr(self, "start_capabilities", {})},
         )
+
+    def test_cancel_confirmation_restart_and_races(self):
+        self.start_capabilities = {"end_action_version": 2, "relic_capacity_version": 2}
+        for account in ("1", "2"):
+            state = self.enter(account)
+            self.assertTrue(self.submit(account, self.draft(state, "lobby.set_character", {"character_id": "P01" if account == "1" else "P04"}))["accepted"])
+            self.assertTrue(self.submit(account, self.draft(self.rpc("snapshot", account), "lobby.set_ready", {"ready": True}))["accepted"])
+        self.assertTrue(self.submit("1", self.draft(self.rpc("snapshot"), "lobby.start", {}))["accepted"])
+        first = self.rpc("snapshot")
+        node = first["reachable_node_ids"][0]
+        for account in ("1", "2"):
+            self.assertTrue(self.submit(account, self.draft(self.rpc("snapshot", account), "route.vote", {"node_id": node}))["accepted"])
+        state = self.rpc("snapshot")
+        self.assertEqual(state["battle"]["end_action_version"], 2)
+        self.assertEqual(state["personal"]["relic_slots"], -1)
+        self.assertEqual(state["relic_capacity_version"], 2)
+        payload = {"battle_id": state["battle"]["battle_id"], "round_index": 1, "type": "end_turn"}
+        simultaneous = self.draft(self.rpc("snapshot", "2"), "battle.action", payload)
+        ended = self.draft(state, "battle.action", payload)
+        self.assertTrue(self.submit("1", ended)["accepted"])
+        self.assertEqual(self.submit("2", simultaneous)["error"], "ROUND_END_CONFIRMATION_REQUIRED")
+        self.assertTrue(self.submit("1", ended)["accepted"], "same id returns its original receipt")
+        record = self.rpc("checkpoint")["checkpoint"]
+        self.assertEqual(record["state"]["match"]["end_action_version"], 2)
+        self.assertEqual(record["state"]["match"]["relic_capacity_version"], 2)
+        self.stop_worker(self.worker)
+        self.worker = self.start_worker()
+        self.assertTrue(self.rpc("restore", checkpoint=record)["accepted"])
+        self.assertEqual(self.rpc("snapshot")["personal"]["relic_slots"], -1)
+        self.assertTrue(self.rpc("snapshot")["battle"]["can_cancel_end"])
+        confirm = self.draft(self.rpc("snapshot", "2"), "battle.action", {**payload, "confirm_round_end": True})
+        cancel = self.draft(self.rpc("snapshot"), "battle.action", {**payload, "type": "cancel_end_turn"})
+        self.assertTrue(self.submit("1", cancel)["accepted"])
+        self.assertTrue(self.submit("2", confirm)["accepted"])
+        self.assertEqual(self.rpc("snapshot")["battle"]["round_index"], 1)
+        final = self.draft(self.rpc("snapshot"), "battle.action", {**payload, "confirm_round_end": True})
+        self.assertTrue(self.submit("1", final)["accepted"])
+        advanced = self.rpc("snapshot")
+        self.assertEqual(advanced["battle"]["round_index"], 2)
+        self.assertTrue(self.submit("1", final)["accepted"])
+        self.assertEqual(self.rpc("snapshot")["revision"], advanced["revision"])
+        self.assertEqual(self.submit("1", cancel)["revision"], self.submit("1", cancel)["revision"])
+        old = self.draft(advanced, "battle.action", {**payload, "type": "cancel_end_turn"})
+        self.assertEqual(self.submit("1", old)["error"], "STALE_PHASE")
+        checkpoint = self.rpc("checkpoint")["checkpoint"]
+        self.stop_worker(self.worker)
+        self.worker = self.start_worker()
+        self.assertTrue(self.rpc("restore", checkpoint=checkpoint)["accepted"])
+        self.assertEqual(self.rpc("snapshot")["battle"]["round_index"], 2)
 
     def test_lobby_transactions(self):
         info = self.rpc("info")

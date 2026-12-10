@@ -15,6 +15,7 @@ var _hold_receipt := false
 var _hold_previews := false
 var _held_previews: Array[Dictionary] = []
 var _room_request: Dictionary = {}
+var _signals: Array[Dictionary] = []
 
 
 func _initialize() -> void:
@@ -36,6 +37,10 @@ func _verify() -> void:
 	_page.theme = UiStyle.make_theme()
 	if "--compact-phone" in args:
 		root.size = Vector2i(568, 320)
+	elif "--wide-phone" in args:
+		root.size = Vector2i(844, 390)
+	elif "--small-desktop" in args:
+		root.size = Vector2i(960, 600)
 	elif "--short-phone" in args:
 		root.size = Vector2i(800, 365)
 	root.add_child(_page)
@@ -102,6 +107,12 @@ func _verify() -> void:
 	_check(_page.press("coop:start") and _room.snapshot("1").phase == "route_vote", "host starts with all seats ready")
 	var id: String = _room.snapshot("1").reachable_node_ids[0]
 	await _capture("route")
+	_page._scroll.scroll_vertical = 30
+	_snapshot()
+	for frame in 5:
+		await process_frame
+	_check(_page._scroll.scroll_vertical == 30 or _page._scroll.get_v_scroll_bar().max_value <= _page._scroll.size.y, "map vote refresh retains a manually browsed position")
+	_check(_page.press("coop:locate"), "current location can be restored explicitly")
 	_check(_page.press("coop:node:" + id), "route stamp can be selected")
 	_check(_page.press("coop:vote") and _room.snapshot("1").vote == id, "route vote submitted")
 	_check(not _page.press("coop:vote"), "current vote cannot be duplicated by UI")
@@ -159,9 +170,51 @@ func _verify() -> void:
 			_page._battle.cancel_selection()
 			await _test_drag(card_id, target)
 		await _test_guard()
+		await _test_weekly_completion()
+		await _test_weekly_signals(state)
+		var actor: BattleActorView = _page._battle._actors["seat:1"]
+		var parent := actor.get_parent()
+		var foot := actor.global_position + Vector2(0, actor.size.y)
+		var stage_id: int = _page._battle._stage_scroll.get_instance_id()
+		var cues := actor.rig.cue_count if is_instance_valid(actor.rig) else 0
 		_check(_page.press("coop:battle:end"), "end action sends a real command")
+		var immediate_foot := actor.global_position + Vector2(0, actor.size.y)
+		_check(foot.distance_to(immediate_foot) <= 1, "ending keeps the layout foot stable before the next container pass")
+		print("ACTION_LAYOUT=", JSON.stringify({"size": str(root.size), "scale": UiStyle.text_scale, "immediate_shift": foot.distance_to(immediate_foot), "parent_retained": actor.get_parent() == parent, "stage_retained": _page._battle._stage_scroll.get_instance_id() == stage_id}))
+		for frame in 5:
+			await process_frame
+		_check(actor.get_parent() == parent and _page._battle._stage_scroll.get_instance_id() == stage_id, "ending an action preserves the actor parent and battlefield instance")
+		_check(foot.distance_to(actor.global_position + Vector2(0, actor.size.y)) <= 1, "ending an action moves the layout foot at most one pixel")
+		_check(not is_instance_valid(actor.rig) or actor.rig.cue_count == cues, "ending an action does not restart a pose")
+		var marker := actor.get_parent().get_node("ActionState") as Label
+		_check(marker.text.contains("结束"), "ended action has a separate persistent marker")
 	_snapshot()
-	_check(not _page.press("coop:battle:end"), "ended seat cannot end another action")
+	if "--weekly" in args:
+		_check(_page.button_text("coop:battle:end") == "取消结束" and _page.press("coop:battle:end"), "new ability exposes a real cancellation")
+		_check(not _room.snapshot("1").battle.team[0].ended, "cancel reopens this seat on the authority")
+		for number in range(2, seat_count + 1):
+			var snapshot := _room.snapshot(str(number))
+			_submit(str(number), "battle.action", {"type": "end_turn", "battle_id": snapshot.battle.battle_id, "round_index": snapshot.battle.round_index})
+		_snapshot()
+		var before_final := _commands.size()
+		_check(_page.press("coop:battle:end") and is_instance_valid(_page._management_confirm), "last seat opens an explicit round settlement confirmation")
+		_check(_commands.size() == before_final, "opening final confirmation does not send a command")
+		await _capture("last-seat-confirmation")
+		if not is_instance_valid(_page._management_confirm):
+			quit(1)
+			return
+		_page._management_confirm.canceled.emit()
+		await process_frame
+		_check(_room.snapshot("1").battle.round_index == 1, "canceling final confirmation preserves the round")
+		_check(_page.press("coop:battle:end"), "final confirmation can be reopened")
+		_page._management_confirm.confirmed.emit()
+		for frame in 5:
+			await process_frame
+		state = _room.snapshot("1")
+		_check(state.battle.round_index == 2, "confirmed last seat advances the authority once")
+		_check(_page.press("coop:battle:end"), "this seat can end again in the new round")
+	else:
+		_check(not _page.press("coop:battle:end"), "legacy ended seat cannot end another action")
 	for index in range(1, seat_count + 1):
 		_submit(str(index), "room.suspend_confirm", {})
 	_snapshot()
@@ -193,6 +246,82 @@ func _verify() -> void:
 		push_error(failure)
 	print("Coop UI: %d checks, %d failures, commands %s" % [_checks, _failures.size(), JSON.stringify(_commands)])
 	quit(0 if _failures.is_empty() else 1)
+
+
+func _test_weekly_completion() -> void:
+	var original := _room.snapshot("1")
+	var board: Dictionary = original.battle
+	var id := str(board.tasks[0].task_id)
+	var battle: Control = _page._battle
+	battle._preferences.animation_speed = 1
+	var reward := original.duplicate(true)
+	reward.erase("battle")
+	reward.phase = "reward"
+	reward.phase_id = "reward:weekly"
+	reward.events = [
+		{"type": "completion_applied", "source_id": "", "target_ids": [id], "data": {"work_before": 6, "work_after": 0, "shield_before": 0, "shield_after": 0}},
+		{"type": "task_completed", "source_id": id, "target_ids": [id], "data": {}},
+		{"type": "battle_finished", "source_id": "", "target_ids": [], "data": {"result": "won", "reason": "tasks_completed"}},
+	]
+	_page.receive({"type": "room_snapshot", "data": reward})
+	_check(_page._battle_transition and _page._battle == battle, "last hit retains the actual battle while its queue is pending")
+	_check(battle._departures.has(id), "completed task keeps its presentation actor until departure finishes")
+	await _capture("task-completed")
+	await create_timer(1.4).timeout
+	_check(not _page._battle_transition and _page._battle == null, "reward opens after presentation jobs finish")
+	_check(_room.snapshot("1") == original, "presentation queue never awards or changes the authority")
+	_snapshot()
+	for frame in 5:
+		await process_frame
+
+
+func _test_shop_reading() -> void:
+	var original := _room.snapshot("1")
+	var offer: UiOfferCard
+	for button in _page._buttons.values():
+		if button is UiOfferCard:
+			offer = button
+			break
+	if not is_instance_valid(offer):
+		_check(false, "shop has an inspectable offer")
+		return
+	_page._preview_card = offer
+	_page._show_card_preview(false)
+	for frame in 5:
+		await process_frame
+	if is_instance_valid(_page._card_preview):
+		for candidate in _page._buttons.values():
+			if candidate is UiOfferCard:
+				_check(not _page._card_preview.get_global_rect().intersects(candidate.get_global_rect()), "automatic reading never covers a shop offer")
+	else:
+		_check(UiStyle.web_touch or _page._preview_side_space().size.x < 220 * minf(UiStyle.text_scale, 1.2), "a full shelf uses explicit details instead of covering merchandise")
+	_check(not _page._buttons.has("card:inspect:" + str(offer.get_meta("uid"))), "merchandise card has no details badge")
+	_page._preview_card = offer
+	_page._show_card_preview(true)
+	for frame in 5:
+		await process_frame
+	_check(is_instance_valid(_page._preview_shade) == UiStyle.web_touch, "only touch reading uses a background cover")
+	_check(Rect2(_page.global_position, _page.size).encloses(_page._card_preview.get_global_rect()), "explicit reading panel stays inside this viewport")
+	await _capture("shop-card-details")
+	_check(_page.press("card:pin"), "mouse or touch can close explicit details without I")
+	await process_frame
+	_check(_room.snapshot("1") == original, "reading and closing leave stock, money, cards and RNG unchanged")
+
+
+func _test_weekly_signals(state: Dictionary) -> void:
+	var commands_before := _commands.size()
+	_check(_page.press("coop:signals"), "quick signals have a compact permanent entry")
+	_check(_page.press("coop:signal:wait") and _signals.back().kind == "wait", "mouse or touch can send a quick wait signal")
+	await process_frame
+	_check(_commands.size() == commands_before, "signals do not create a rule command")
+	var message := {"accepted": true, "message_id": "weekly-test", "seat_no": 2, "kind": "task", "target_id": state.battle.tasks[0].task_id,
+		"phase_id": state.phase_id, "expires_at_ms": Time.get_unix_time_from_system() * 1000 + 3000}
+	_page.receive({"type": "coop.signal", "data": message})
+	_check(is_instance_valid(_page._signal_toast) and _page._signal_toast.text.contains("我处理"), "received signal displays its sender and actual target")
+	var toast := _page._signal_toast
+	_page.receive({"type": "coop.signal", "data": message})
+	_check(_page._signal_toast == toast, "duplicate signal ids are not replayed")
+	await _capture("quick-signal")
 
 
 func _add_battle_statuses() -> void:
@@ -443,6 +572,12 @@ func _test_rooms(catalog: ContentDB) -> void:
 		_submit(str(number), "event.vote", {"event_instance_id": event_id, "branch_id": "upgrade_work"})
 	_snapshot()
 	await _capture("event-confirm")
+	var batch: String = _room.snapshot("1").personal.event.options.filter(func(option): return option.option_id == "upgrade_work")[0].eligible_card_ids[0]
+	_check(_page.press("coop:pick:event:batch:" + batch), "batch upgrade permits inspecting a real eligible instance")
+	_check(is_instance_valid(_page.find_child("UpgradeComparison", true, false)), "batch upgrade exposes before and after card faces")
+	for frame in 7:
+		await process_frame
+	await _capture("upgrade-comparison")
 	_check(_page.press("coop:event:confirm"), "V04 can be confirmed with the actual payment and candidates")
 	_check(_page.room.confirmed_seats == [1] and not _page._buttons.has("coop:event:confirm"),
 		"an already-confirmed player can review the event while others still choose")
@@ -467,6 +602,7 @@ func _test_rooms(catalog: ContentDB) -> void:
 	if not _open_fixture(catalog, "shop"):
 		return
 	await _capture("shop")
+	await _test_shop_reading()
 	_check(_page.press("coop:shop:leave"), "shop can be left individually")
 	_check(_room.snapshot("1").confirmed_seats.has(1), "leaving shop displays waiting for other seats")
 
@@ -522,6 +658,9 @@ func _transport(operation: String, message: Variant) -> void:
 		return
 	if _hold_receipt:
 		return
+	if message.type == "coop.signal":
+		_signals.append(message.duplicate(true))
+		return
 	if message.type == "battle.preview":
 		var quote := _room.preview("1", _generation["1"], message.payload)
 		quote.request_id = message.request_id
@@ -533,7 +672,7 @@ func _transport(operation: String, message: Variant) -> void:
 		return
 	message.command_id = CoopProtocol.new_uuid()
 	_commands.append(message.duplicate(true))
-	var receipt := _room.submit("1", _generation["1"], message, _now, {"match_id": MATCH, "seed": "42", "random_targets": true})
+	var receipt := _room.submit("1", _generation["1"], message, _now, {"match_id": MATCH, "seed": "42", "random_targets": true, "end_action_version": 2 if "--weekly" in OS.get_cmdline_user_args() else 1})
 	_check(receipt.accepted, "UI command accepted: " + str(message.action))
 	_page.receive({"type": "receipt", "data": receipt})
 	_snapshot()
@@ -570,6 +709,7 @@ func _check(ok: bool, explanation: String) -> void:
 	_checks += 1
 	if not ok:
 		_failures.append(explanation)
+		print("CHECK_FAILED: ", explanation)
 
 
 func _check_target(uid: String) -> void:

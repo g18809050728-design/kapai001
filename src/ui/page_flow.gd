@@ -1081,6 +1081,8 @@ func _close_inspector() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _route_card_preview_input(event):
+		return
 	if is_instance_valid(_inspector) and event.is_action_pressed("ui_cancel"):
 		_close_inspector()
 		get_viewport().set_input_as_handled()
@@ -1121,7 +1123,7 @@ func _scope(value: String) -> void:
 
 
 func _relics_full() -> bool:
-	return _array(view.get("relics")).size() >= int(view.get("relic_slots", 3))
+	return RelicCapacity.view_full(view)
 
 
 func _leave() -> Dictionary:

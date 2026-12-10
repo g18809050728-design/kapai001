@@ -106,7 +106,7 @@ static func encode(state: BattleState) -> GameResult:
 	return GameResult.success(record) if issues.is_empty() else RunCodec.corrupt(issues)
 
 
-static func decode(data: Dictionary, catalog: ContentDB) -> GameResult:
+static func decode(data: Dictionary, catalog: ContentDB, relic_slots: int = -2) -> GameResult:
 	var record: Dictionary = RunCodec.normalize_numbers(data)
 	var issues := _validate_structure(record)
 	if not issues.is_empty():
@@ -155,6 +155,8 @@ static func decode(data: Dictionary, catalog: ContentDB) -> GameResult:
 	if not references.is_empty():
 		return RunCodec.missing(references)
 	var rules: Dictionary = catalog.get_definition("ruleset", catalog.get_info().ruleset_id).data
+	if relic_slots == -2:
+		relic_slots = int(rules.run.relic_slots)
 	if not rules.difficulty_overrides.has(record.difficulty):
 		issues.append("battle difficulty is unknown")
 	var encounter: Dictionary = catalog.get_definition("encounter", record.encounter_id).data
@@ -164,7 +166,7 @@ static func decode(data: Dictionary, catalog: ContentDB) -> GameResult:
 		issues.append("battle player focus exceeds cap")
 	if record.zones.hand.size() > int(rules.battle.hand_limit):
 		issues.append("battle hand capacity exceeded")
-	if record.relics.size() > int(rules.run.relic_slots):
+	if relic_slots >= 0 and record.relics.size() > relic_slots:
 		issues.append("battle relic capacity exceeded")
 	for card in record.card_by_id.values():
 		if card.upgrade_level < 0 or card.upgrade_level > int(rules.run.max_card_upgrades):

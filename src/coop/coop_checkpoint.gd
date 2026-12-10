@@ -22,6 +22,9 @@ static func capture(room: CoopLobby, room_id: String, catalog: ContentDB) -> Dic
 	if run != null:
 		var run_state := _fields(run, RUN_FIELDS)
 		run_state["random_targets"] = run._random_targets
+		run_state["end_action_version"] = run._end_action_version
+		if run._relic_capacity_version != 1:
+			run_state["relic_capacity_version"] = run._relic_capacity_version
 		run_state["vote_stream"] = {"seed": str(run._vote_seed), "state": str(run._vote_state)}
 		run_state["runs"] = run._seats.map(func(seat):
 			return {"run": seat.to_dictionary(), "used_services": seat.coop_used_services}
@@ -85,6 +88,12 @@ static func _reload_run(data: Dictionary, catalog: ContentDB) -> GameResult:
 	):
 		return RunCodec.corrupt(["coop checkpoint RNG or roster differs"])
 	run._random_targets = data.get("random_targets") == true
+	run._end_action_version = int(data.get("end_action_version", 1))
+	run._relic_capacity_version = int(data.get("relic_capacity_version", 1))
+	if run._relic_capacity_version not in [1, 2]:
+		return RunCodec.corrupt(["unknown relic capacity capability"])
+	if run._end_action_version not in [1, 2]:
+		return RunCodec.corrupt(["unknown end action capability"])
 	run._vote_seed = int(data.vote_stream.seed)
 	run._vote_state = int(data.vote_stream.state)
 	for index in data.runs.size():
@@ -92,6 +101,8 @@ static func _reload_run(data: Dictionary, catalog: ContentDB) -> GameResult:
 		var decoded := RunCodec.decode(wrapped.run, catalog, wrapped.used_services)
 		if not decoded.ok:
 			return decoded
+		if decoded.data.relic_capacity_version != run._relic_capacity_version:
+			return RunCodec.corrupt(["seat relic capacity differs from frozen match"])
 		var random_validation := RandomSource.new().restore_state(run._rng[index])
 		if not random_validation.ok:
 			return random_validation
@@ -104,7 +115,14 @@ static func _reload_run(data: Dictionary, catalog: ContentDB) -> GameResult:
 			if field != "_seats":
 				battle.set(field, data.battle[field])
 		battle._random_targets = run._random_targets
+		battle._end_action_version = run._end_action_version
 		battle._seats.assign(data.battle._seats)
+		for index in battle._seats.size():
+			var expected_relics: Array = run._seats[index].relics.duplicate(true)
+			expected_relics.sort_custom(func(a, b): return int(a.get("slot", 0)) < int(b.get("slot", 0)))
+			var expected_ids: Array = expected_relics.map(func(item): return str(item.definition_id))
+			if battle._seats[index].relics != expected_ids:
+				return RunCodec.corrupt(["checkpoint battle relics differ from equipped run relics"])
 		battle._ended = _numeric_keys(data.battle._ended)
 		var random_validation := RandomSource.new().restore_state(battle._rng_state)
 		if not random_validation.ok:

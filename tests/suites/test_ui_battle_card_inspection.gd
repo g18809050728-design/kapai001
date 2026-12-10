@@ -13,9 +13,11 @@ func run() -> Array[String]:
 	var old_size := tree.root.size
 	_shell = _helpers.attach_shell(GameSession.new(SaveStore.new("user://card-dwell-%d" % Time.get_ticks_usec())))
 	_shell.session.update_settings({"autosave": false})
-	_shell.session.start_run(StartRunRequest.new("P03", &"normal", "campus_four_year", "42"))
+	_check(_shell.session.start_run(StartRunRequest.new("P03", &"normal", RelicPilot.ROSTER, "42")).accepted, "current four-year campaign starts")
 	_shell.show_screen("")
-	_helpers.enter_node(_shell, str(_shell.session.get_view().run.reachable_node_ids[0]))
+	_check(_helpers.enter_node(_shell, str(_shell.session.get_view().run.reachable_node_ids[0])), "enters real card-detail battle")
+	await _frames(12)
+	_check(_shell.page is BattleScreen, "battle page has settled before inspection")
 	var fingerprint: String = _helpers.fingerprint(_shell.session)
 	for fixture in [
 		{"size": Vector2i(1280, 800), "scale": 100, "hand": 5},
@@ -53,6 +55,7 @@ func run() -> Array[String]:
 		_check(not battle._hover_panel.visible, label + " switching resets the dwell timer")
 		await tree.create_timer(.38).timeout
 		_check(battle._hover_panel.visible and battle._hover_rich_body.get_parsed_text() == str(battle._hover_target.get("detail", "")), label + " sustained hover opens complete details")
+		_check_card_detail_clear(battle, label + " hover")
 		_check(battle._hover_panel.mouse_filter == Control.MOUSE_FILTER_STOP, label + " unfixed details own pointer input for their glossary dropdown")
 		_check_side(battle, battle._hover_target, label)
 		await _save("dwell-open-" + label)
@@ -67,6 +70,7 @@ func run() -> Array[String]:
 		_move(Vector2(5, fixture.size.y * .5))
 		await tree.create_timer(.75).timeout
 		_check(battle._hover_panel.visible and battle._hover_rich_body.get_parsed_text() == str(fixed.get("detail", "")), label + " fixed content survives pointer departure")
+		_check_card_detail_clear(battle, label + " fixed")
 		_move(_point(second))
 		await tree.create_timer(.75).timeout
 		_check(battle._pinned_card_detail == fixed and battle._hover_rich_body.get_parsed_text() == str(fixed.get("detail", "")), label + " another card cannot replace the fixed introduction")
@@ -78,8 +82,9 @@ func run() -> Array[String]:
 		_check(battle._glossary_box.visible, label + " glossary dropdown expands")
 		_check(battle._glossary_body.get_parsed_text() != "", label + " expanded glossary has term text")
 		_check(battle._glossary_toggle.size.y >= 32, label + " glossary arrow keeps a readable hit target")
-		_check(battle._hover_scroll.get_global_rect().end.y <= glossary_box.position.y + 1, label + " effect text ends above the glossary")
-		_check(glossary_box.end.y <= battle._glossary_toggle.get_global_rect().position.y + 1, label + " glossary sits above its bottom arrow")
+		_check(not battle._hover_scroll.visible, label + " glossary replaces effects with one complete reading area")
+		_check(glossary_box.position.y >= battle._glossary_toggle.get_global_rect().end.y, label + " glossary sits below the fixed reading tabs")
+		_check(glossary_box.size.y >= 80, label + " glossary keeps readable height instead of two cramped scroll regions")
 		_check(glossary_box.end.y <= battle._hover_hint.get_global_rect().position.y + 1, label + " glossary stays above the window hint")
 		_check(battle.get_global_rect().encloses(glossary_box), label + " glossary remains inside the window")
 		await _save("dwell-glossary-" + label)
@@ -136,7 +141,19 @@ func _check_side(battle: BattleScreen, target: Dictionary, label: String) -> voi
 	var panel := battle._hover_panel.get_global_rect()
 	_check(panel.end.x <= card.position.x - 10 or panel.position.x >= card.end.x + 10, label + " introduction sits beside its source card")
 	_check(battle.get_global_rect().encloses(panel), label + " side introduction remains inside the window")
-	_check(panel.end.y > card.position.y and panel.position.y < card.end.y, label + " introduction stays vertically associated with its source card")
+	_check(not panel.intersects(card), label + " introduction keeps its source card visible")
+
+
+func _check_card_detail_clear(battle: BattleScreen, label: String) -> void:
+	var panel := battle._hover_panel.get_global_rect()
+	_check(battle.get_global_rect().encloses(panel), label + " detail stays inside viewport")
+	_check(not panel.intersects(battle._hint_label.get_global_rect()), label + " detail leaves action hint readable")
+	for uid in ["battle:end_turn", "battle:draw", "battle:discard", "battle:exhaust"]:
+		if battle._buttons.has(uid):
+			_check(not panel.intersects(battle._buttons[uid].get_global_rect()), label + " detail leaves " + uid + " clickable")
+	if not UiStyle.web_touch:
+		for card in battle._hand_cards:
+			_check(not panel.intersects(card.get_global_rect()), label + " detail stays above the active hand")
 
 
 func _frames(count: int = 8) -> void:

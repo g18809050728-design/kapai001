@@ -208,7 +208,7 @@
             let retries = 0;
             const connect = () => {
                 if (!current()) return;
-                const url = new URL(api + roomPath + '/stream?protocol_version=1', location.href);
+                const url = new URL(api + roomPath + '/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2', location.href);
                 url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const socket = new WebSocket(url);
                 coopSocket = socket;

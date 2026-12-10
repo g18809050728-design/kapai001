@@ -17,7 +17,7 @@ const ERRORS := {
 	"NOT_ENOUGH_PLAYERS": "至少需要两人。", "HOST_REQUIRED": "仅房主可以执行此操作。",
 	"PLAYERS_NOT_READY": "等待全员在线并准备。", "ROOM_SUSPENDED": "对局暂停，等待队友返回。",
 	"PLAYERS_OFFLINE": "仍有可以行动的队友离线。", "DEADLINE_ELAPSED": "本次选择已截止。",
-	"SEAT_TAKEN_OVER": "这个席位已在另一设备打开。", "VERSION_MISMATCH": "此房间需要匹配的游戏版本。",
+	"SEAT_TAKEN_OVER": "这个席位已在另一设备打开。", "VERSION_MISMATCH": "此房间需要新版游戏，请刷新页面后重试。",
 	"STALE_PHASE": "行动窗口已变化，请重新选择。", "STALE_REVISION": "局面已更新，请重新确认。",
 	"INVALID_TARGET": "所选目标已不可用。", "INSUFFICIENT_RESOURCE": "当前资源不足。",
 	"ALREADY_CONFIRMED": "你已完成本次选择。", "TEMPORARILY_UNAVAILABLE": "连接暂时不可用，请重试。",
@@ -27,6 +27,8 @@ const ERRORS := {
 	"PLAYER_ONLINE": "这位队友已重连。", "OFFLINE_REQUIRED": "当前没有需要处理的离线席位，或本局已挂起。",
 	"rate_limited": "尝试次数过多，请稍后重试。",
 	"invalid_input": "请检查填写的内容。",
+	"ROUND_END_CONFIRMATION_REQUIRED": "全队即将结算，请确认结束。旧版客户端请刷新更新。",
+	"SEAT_ACTION_CLOSED": "你的行动状态已变化，请查看当前回合。",
 }
 const ROOM_STATES := {"lobby": "邀请房", "running": "进行中", "suspended": "已挂起", "settled": "已结算"}
 
@@ -57,6 +59,9 @@ var _status: Label
 var _size := Vector2.ZERO
 var _initial_list := true
 var _route: UiRouteCanvas
+var _map_scope := ""
+var _map_offsets := {}
+var _map_interaction := 0
 var _battle: Control
 var _battle_transition := false
 var _rail: SpireTopRail
@@ -67,6 +72,10 @@ var _exit_notice := ""
 var _management_confirm: AcceptDialog
 var _card_source := ""
 var _hand_seat := 0
+const SIGNALS := {"wait": "等一下", "ready": "可以结束", "task": "我处理这个任务", "route": "建议走这里", "care": "需要照应", "ack": "收到"}
+var _signal_panel: PopupPanel
+var _signal_toast: Label
+var _signal_seen := {}
 var _map_overlay: UiRouteOverlay
 
 
@@ -133,7 +142,9 @@ func receive(response: Dictionary) -> void:
 			if _connection != "online":
 				_notice = ""
 			_connection = "online"
+			var previous_cards: Array = personal().get("cards", []).duplicate(true)
 			room = data
+			_record_upgrades(previous_cards)
 			if _form in ["settings", "manage"] and (room.get("status") != "lobby" or not _is_host()):
 				_clear_form()
 			_events = data.get("events", [])
@@ -167,6 +178,9 @@ func receive(response: Dictionary) -> void:
 			else:
 				_sending = false
 				_notice = error_text(str(data.get("error", "")))
+		"coop.signal":
+			_receive_signal(_dict(data))
+			return
 		"battle.preview":
 			if is_instance_valid(_battle):
 				_battle.receive_preview(data)
@@ -204,9 +218,18 @@ func _draw_page() -> void:
 			_battle_transition = true
 			_battle.show_final_events(_events)
 			_events = []
-			get_tree().create_timer(.55 / maxf(1, speed)).timeout.connect(func():
-				_battle_transition = false
-				_draw_page())
+			var source := _battle
+			var complete := func():
+				if _battle_transition and is_instance_valid(source) and source == _battle:
+					_battle_transition = false
+					_battle = null
+					_draw_page()
+			source.presentation_finished.connect(complete, CONNECT_ONE_SHOT)
+			var source_ref: WeakRef = weakref(source)
+			get_tree().create_timer(4.0 / maxf(1, speed)).timeout.connect(func():
+				var pending: Variant = source_ref.get_ref()
+				if _battle_transition and is_instance_valid(pending):
+					pending.finish_presentations())
 			return
 		_battle = null
 	var title := str(PHASE_TITLES.get(phase, "联机游戏"))
@@ -226,6 +249,8 @@ func _draw_page() -> void:
 		_refresh_card_browser()
 		return
 
+	if is_instance_valid(_route) and _route.is_inside_tree() and not _map_scope.is_empty():
+		_map_offsets[_map_scope] = Vector2i(_scroll.scroll_horizontal, _scroll.scroll_vertical)
 	reset_page("", "", true)
 	_invite_input = null
 	_room_name_input = null
@@ -322,7 +347,7 @@ func _draw_run_toolbar(phase: String) -> void:
 	_toolbar = UiRunToolbar.new()
 	add_child(_toolbar)
 	_toolbar.configure(self, {
-		"menu_section": "联机房间", "entries": entries, "deck_as_pile": false,
+		"menu_section": "联机房间", "entries": entries, "signal_callback": _show_signals, "deck_as_pile": false,
 		"battle_hud": phase == "battle",
 		"show_map": phase != "route_vote" and not _array(room.get("route_nodes")).is_empty(),
 		"show_deck": phase != "battle",
@@ -346,7 +371,7 @@ func _refresh_run_toolbar(phase: String) -> void:
 	if phase == "route_vote":
 		journey.text = str(_dict(room.get("map")).get("title", journey.text))
 	if UiStyle.web_touch and phase == "battle":
-		journey.text = "第 %d 回合    DDL %d" % [int(board.round_index), int(board.ddl)]
+		journey.text = ("回合 %d\nDDL %d" if size.x < 700 else "第 %d 回合    DDL %d") % [int(board.round_index), int(board.ddl)]
 		journey.add_theme_color_override("font_color", Color("ffb59f") if int(board.ddl) <= 3 else Color("fff1cf"))
 	journey.tooltip_text = journey.text
 	var offline := not offline_names().is_empty()
@@ -409,6 +434,19 @@ func _update_clock() -> void:
 		_deadline.text = "还剩 %d 秒" % remaining if remaining > 0 else "正在结算…"
 
 
+func _record_upgrades(before: Array) -> void:
+	var levels := {}
+	for card: Dictionary in before:
+		levels[str(card.card_id)] = int(card.get("upgrade_level", 0))
+	var changed: Array[String] = []
+	for card: Dictionary in personal().get("cards", []):
+		var id := str(card.card_id)
+		if levels.has(id) and int(card.get("upgrade_level", 0)) > int(levels[id]):
+			changed.append("%s · 等级 %d → %d" % [UiStyle.label(str(card.definition_id)), int(levels[id]), int(card.upgrade_level)])
+	if not changed.is_empty():
+		_result_notice = "升级完成：" + "、".join(changed)
+
+
 func _apply_public_results() -> void:
 	var care := _array(room.get("care_results"))
 	if not care.is_empty():
@@ -436,6 +474,34 @@ func _add_scene(phase: String) -> void:
 	scene.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	scene.z_index = -2
 	add_child(scene)
+
+
+func confirm_round_end(payload: Dictionary) -> void:
+	if is_instance_valid(_management_confirm):
+		return
+	var window := str(room.get("phase_id", ""))
+	var dialog := ConfirmationDialog.new()
+	_management_confirm = dialog
+	dialog.title = "结束全队行动"
+	dialog.dialog_text = "你是最后一位行动者。\n确认后全队将开始结算，无法撤销。"
+	dialog.dialog_autowrap = true
+	dialog.ok_button_text = "确认全队结算"
+	dialog.cancel_button_text = "继续行动"
+	dialog.add_theme_stylebox_override("panel", UiStyle.surface(Color("203541"), UiStyle.BRASS, 5))
+	dialog.get_label().add_theme_color_override("font_color", UiStyle.CREAM)
+	dialog.get_label().add_theme_font_size_override("font_size", roundi(16 * minf(UiStyle.text_scale, 1.25)))
+	for button: Button in [dialog.get_cancel_button(), dialog.get_ok_button()]:
+		UiStyle.compact_button(button, 15, 130, 44)
+		UiStyle.button_skin(button, "primary" if button == dialog.get_ok_button() else "secondary", true)
+	add_child(dialog)
+	dialog.confirmed.connect(func():
+		if room.get("phase_id") == window and actions_enabled():
+			var confirmed := payload.duplicate(true)
+			confirmed.confirm_round_end = true
+			command("battle.action", confirmed)
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered(Vector2i(mini(420, int(size.x) - 24), 170))
 
 
 func _draw_rooms() -> void:
@@ -586,7 +652,16 @@ func _draw_my_rooms() -> void:
 	refresh.autowrap_mode = TextServer.AUTOWRAP_OFF
 	refresh.size_flags_horizontal = Control.SIZE_SHRINK_END
 	refresh.disabled = _sending
-	for entry: Dictionary in _rooms:
+	var entries := _rooms.duplicate()
+	var order := {"running": 0, "suspended": 0, "lobby": 1, "settled": 2}
+	entries.sort_custom(func(a, b): return int(order.get(a.state, 3)) < int(order.get(b.state, 3)))
+	var group := -1
+	for entry: Dictionary in entries:
+		var next_group := int(order.get(entry.state, 3))
+		if next_group != group:
+			group = next_group
+			if view.get("coop_lobby", false):
+				add_text(pane, str({0: "可继续的对局", 1: "待开始的房间", 2: "已结束的对局"}.get(group, "其他房间")), 16, UiStyle.BRASS)
 		var id := str(entry.room_id)
 		var state := str(entry.state)
 		var date := str(entry.get("updated_at", "")).replace("T", " ").left(16)
@@ -600,7 +675,10 @@ func _draw_my_rooms() -> void:
 			label.autowrap_mode = TextServer.AUTOWRAP_OFF
 			label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			label.tooltip_text = title
-		var detail := add_text(identity, "%s · 席位 %d  %s" % [ROOM_STATES.get(state, state), int(entry.seat_no), date], 14, UiStyle.CREAM)
+		var role := "你是房主" if entry.get("host_seat_no") == entry.seat_no else "本人席位 %d" % int(entry.seat_no)
+		var capacity := " · %d/4 人" % int(entry.seats) if entry.has("seats") else ""
+		var detail := add_text(identity, "%s · %s%s" % [ROOM_STATES.get(state, state), role, capacity], 14, UiStyle.CREAM)
+		detail.tooltip_text = "房主：%s · %s" % [str(entry.get("host_name", "")), date]
 		detail.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		var action := str({"running": "继续游戏", "suspended": "恢复对局", "settled": "查看结局"}.get(state, "进入房间"))
 		var open := _button(row, "coop:room:" + id, action, func(): _request("open", id))
@@ -1003,11 +1081,14 @@ func _draw_map() -> void:
 		stamp.pressed.connect(func(): choose("route", id))
 		_buttons["coop:node:" + id] = stamp
 	_route.arrange.call_deferred()
-	if not available.is_empty() and _scroll_position == Vector2i.ZERO:
-		_focus_route.call_deferred(_render_generation, str(available[0]))
+	_map_scope = "%s|%s|%s|%s" % [room.get("room_id", ""), room.get("year", 1), room.get("map_version", 1), room.get("current_node_id", "")]
+	if _map_offsets.has(_map_scope):
+		_scroll_position = _map_offsets[_map_scope]
+	else:
+		_focus_route.call_deferred(_render_generation, str(room.get("current_node_id", "")), _map_interaction)
 	var footer_row := add_row(footer)
 	var node := _node(selected)
-	var summary := "点击印记查看节点。"
+	var summary := "第 %d 学年 · 第 %d 站　点击印记查看节点。" % [int(room.get("year", 1)), _array(room.get("node_path")).size()]
 	if not node.is_empty():
 		summary = "%s · 第 %d 层 · %d 票" % [node_title(node), int(node.layer), int(votes.get(selected, 0))]
 	var previous := _dict(room.get("last_vote"))
@@ -1016,18 +1097,41 @@ func _draw_map() -> void:
 		if not previous_node.is_empty():
 			summary += "\n上一轮：%s%s" % [node_title(previous_node), " · 平票裁决" if not _array(previous.get("tied")).is_empty() else ""]
 	add_text(footer_row, summary, 14, UiStyle.CREAM).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var locate := _button(footer_row, "coop:locate", "定位当前位置", func(): _focus_route(_render_generation, str(room.get("current_node_id", "")), _map_interaction))
+	UiStyle.compact_button(locate, 13, 88, 44)
 	_action(footer_row, "coop:vote", "改投此处" if room.get("vote") != null else "投票",
 		"route.vote", {"node_id": selected}, selected in available and selected != room.get("vote"))
 
 
-func _focus_route(generation: int, id: String) -> void:
+func _input(event: InputEvent) -> void:
+	if room.get("phase") == "route_vote" and (event is InputEventScreenDrag or (event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]) or (event is InputEventMouseMotion and event.button_mask != 0)):
+		_map_interaction += 1
+
+
+func _focus_route(generation: int, id: String, interaction: int) -> void:
 	if not is_inside_tree():
 		return
 	var tree := get_tree()
-	for frame in 3:
+	for frame in 4:
 		await tree.process_frame
-	if generation == _render_generation and is_instance_valid(_route) and _route.positions.has(id):
-		_scroll.scroll_vertical = maxi(0, roundi(_route.positions[id].y - _scroll.size.y * .55))
+	if generation != _render_generation or interaction != _map_interaction or not is_instance_valid(_route):
+		return
+	var points: Array[Vector2] = []
+	if _route.positions.has(id):
+		points.append(_route.positions[id])
+	for next_id in _array(room.get("reachable_node_ids")):
+		if _route.positions.has(next_id):
+			points.append(_route.positions[next_id])
+	if points.is_empty():
+		return
+	var low := points[0].y
+	var high := low
+	for point in points:
+		low = minf(low, point.y)
+		high = maxf(high, point.y)
+	var center := (low + high) * .5
+	_scroll.scroll_vertical = maxi(0, roundi(_route.position.y + center - _scroll.size.y * .5))
+	_map_offsets[_map_scope] = Vector2i(_scroll.scroll_horizontal, _scroll.scroll_vertical)
 
 
 func _show_map() -> void:
@@ -1101,26 +1205,38 @@ func show_battle_detail(title: String, detail: String, scrollable: bool = false)
 	dialog.ok_button_text = "返回"
 	dialog.add_theme_stylebox_override("panel", UiStyle.surface(Color("203541"), UiStyle.BRASS, 5))
 	var width := mini(430, int(size.x) - 36)
-	if scrollable:
-		var scroll := MobileScroll.TapScroll.new()
-		scroll.custom_minimum_size = Vector2(width - 26, clampf(size.y * .44, 88, 240))
-		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		dialog.add_child(scroll)
-		add_text(scroll, detail, 16, UiStyle.CREAM)
-		MobileScroll.prepare_node(scroll)
-	else:
-		dialog.dialog_text = detail
-		dialog.get_label().add_theme_color_override("font_color", UiStyle.CREAM)
-		dialog.get_label().add_theme_font_size_override("font_size", roundi(16 * UiStyle.text_scale))
+	# Every description can grow through TextOverrides or new task mechanics.
+	# Keep the title and return action fixed while only the reading area scrolls.
+	var previous_focus := get_viewport().gui_get_focus_owner()
+	dialog.name = "BattleReadingDialog"
+	dialog.exclusive = true
+	dialog.transient = true
+	var scroll := MobileScroll.TapScroll.new()
+	scroll.name = "BattleReadingScroll"
+	scroll.custom_minimum_size = Vector2(width - 28, minf(300, maxf(64, size.y - 148)))
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	dialog.add_child(scroll)
+	var words := add_text(scroll, detail, 16, UiStyle.CREAM)
+	words.name = "BattleReadingText"
+	words.custom_minimum_size.x = 0
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	words.mouse_filter = Control.MOUSE_FILTER_PASS
+	MobileScroll.prepare_node(scroll)
+	dialog.tree_exited.connect(func():
+		if is_instance_valid(previous_focus) and previous_focus.is_inside_tree() and previous_focus.is_visible_in_tree():
+			previous_focus.grab_focus())
 	dialog.get_ok_button().custom_minimum_size = Vector2(100, 44)
 	UiStyle.button_skin(dialog.get_ok_button(), "secondary", true)
 	add_child(dialog)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered(Vector2i(width, 136))
+	dialog.popup_centered(Vector2i(width, mini(420, int(size.y) - 40)))
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if _route_card_preview_input(event):
+		return
 	if not event is InputEventKey or not event.pressed or event.echo or UiStyle.web_touch:
 		return
 	if is_instance_valid(_reference) or is_instance_valid(_map_overlay) or is_instance_valid(_management_confirm):
@@ -1141,7 +1257,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			else:
 				press("coop:options")
 		KEY_I:
-			if is_instance_valid(_preview_card):
+			if _preview_pinned:
+				close_card_preview()
+			elif is_instance_valid(_preview_card):
 				_show_card_preview(true)
 		_:
 			return
@@ -1154,6 +1272,116 @@ func _card_preview_text(detail: Dictionary) -> String:
 
 func _card_preview_keyword_help(detail: Dictionary) -> String:
 	return UiContentText.describe_battle_card_glossary(detail)
+
+
+func focus_upgrade_comparison() -> void:
+	var generation := _render_generation
+	for frame in 5:
+		await get_tree().process_frame
+	if generation != _render_generation:
+		return
+	var comparison := find_child("UpgradeComparison", true, false) as Control
+	if is_instance_valid(comparison):
+		_scroll.scroll_vertical += roundi(comparison.global_position.y - _scroll.global_position.y)
+
+
+func _show_signals() -> void:
+	if _connection != "online" or room.get("phase", "") in ["", "settled"] or is_instance_valid(_signal_panel):
+		return
+	close_card_preview()
+	if is_instance_valid(_toolbar):
+		_toolbar.close_menu()
+	_signal_panel = PopupPanel.new()
+	_signal_panel.name = "QuickSignals"
+	add_child(_signal_panel)
+	var column := VBoxContainer.new()
+	_signal_panel.add_child(column)
+	add_text(column, "快捷交流", 18, UiStyle.BRASS)
+	var target := OptionButton.new()
+	target.custom_minimum_size.y = 44
+	target.add_item("选择任务或路线")
+	var ids: Array[String] = [""]
+	if room.get("phase") == "battle":
+		for task: Dictionary in _dict(room.get("battle")).get("tasks", []):
+			if int(task.work_remaining) > 0:
+				target.add_item(UiStyle.label(str(task.definition_id)))
+				ids.append(str(task.task_id))
+	elif room.get("phase") == "route_vote":
+		for id in _array(room.get("reachable_node_ids")):
+			target.add_item(node_title(_node(str(id))))
+			ids.append(str(id))
+	column.add_child(target)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	column.add_child(grid)
+	for kind: String in SIGNALS:
+		var button := _button(grid, "coop:signal:" + kind, str(SIGNALS[kind]), func():
+			var id := ids[target.selected] if kind in ["task", "route"] else ""
+			if kind in ["task", "route"] and id.is_empty():
+				target.grab_focus()
+				return
+			transport_requested.emit("send", {"type": "coop.signal", "kind": kind, "target_id": id, "phase_id": room.phase_id})
+			_signal_panel.hide()
+			_signal_panel.queue_free())
+		button.disabled = (kind == "task" and room.get("phase") != "battle") or (kind == "route" and room.get("phase") != "route_vote")
+	var close := _button(column, "coop:signals:close", "关闭", func(): _signal_panel.hide(); _signal_panel.queue_free())
+	close.grab_focus.call_deferred()
+	_signal_panel.popup_centered(Vector2i(mini(420, int(size.x) - 24), mini(280, int(size.y) - 20)))
+	_signal_panel.popup_hide.connect(func():
+		if is_instance_valid(_signal_panel):
+			_signal_panel.queue_free())
+
+
+func _receive_signal(data: Dictionary) -> void:
+	if not data.get("accepted", false):
+		_show_signal_toast("请稍后再发送。", 1.5)
+		return
+	var now := Time.get_unix_time_from_system() * 1000 + float(room.get("clock_offset_ms", 0))
+	if data.get("phase_id") != room.get("phase_id") or float(data.get("expires_at_ms", 0)) <= now:
+		return
+	var id := str(data.get("message_id", ""))
+	if id.is_empty() or _signal_seen.has(id):
+		return
+	if _signal_seen.size() >= 64:
+		_signal_seen.clear()
+	_signal_seen[id] = true
+	var object := str(data.get("target_id", ""))
+	var title := ""
+	if data.get("kind") == "route":
+		title = node_title(_node(object))
+	elif data.get("kind") == "task":
+		for task: Dictionary in _dict(room.get("battle")).get("tasks", []):
+			if task.task_id == object:
+				title = UiStyle.label(str(task.definition_id))
+	var text := "%s：%s%s" % [seat_label(int(data.get("seat_no", 0))), str(SIGNALS.get(data.get("kind"), "")), " · " + title if not title.is_empty() else ""]
+	_show_signal_toast(text, minf(3, (float(data.expires_at_ms) - now) / 1000))
+
+
+func _show_signal_toast(text: String, seconds: float) -> void:
+	if is_instance_valid(_signal_toast):
+		_signal_toast.queue_free()
+	var label := Label.new()
+	_signal_toast = label
+	label.text = text
+	label.name = "CoopSignalToast"
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.add_theme_color_override("font_color", UiStyle.CREAM)
+	label.add_theme_stylebox_override("normal", UiStyle.surface(Color("192f35"), UiStyle.BRASS, 4))
+	label.add_theme_font_size_override("font_size", 14 if UiStyle.web_touch else 18)
+	add_child(label)
+	label.z_index = 410
+	label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	label.offset_top = UiRunToolbar.HEIGHT + 4
+	label.offset_left = 16
+	label.offset_right = -16
+	label.offset_bottom = label.offset_top + 38
+	var label_ref: WeakRef = weakref(label)
+	get_tree().create_timer(maxf(.1, seconds)).timeout.connect(func():
+		var remaining: Label = label_ref.get_ref()
+		if is_instance_valid(remaining):
+			remaining.queue_free())
 
 
 func _draw_result() -> void:

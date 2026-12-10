@@ -13,6 +13,8 @@ var _roster: Array[int] = []
 var _rng: Array[Dictionary] = []
 var _battle: CoopBattle
 var _random_targets := false
+var _end_action_version := 1
+var _relic_capacity_version := 1
 var _serial := 1
 var _votes := {}
 var _confirmation := {}
@@ -33,11 +35,13 @@ func _init(catalog: ContentDB) -> void:
 
 
 static func start(
-	catalog: ContentDB, id: String, seed: String, roles: Array[String], roster: Array[int], random_targets: bool = true
+	catalog: ContentDB, id: String, seed: String, roles: Array[String], roster: Array[int], random_targets: bool = true, end_action_version: int = 1, relic_capacity_version: int = 1
 ) -> GameResult:
 	if (
 		not CoopProtocol.uuid(id) or roles.size() < CoopProtocol.MIN_SEATS
 		or roles.size() > CoopProtocol.MAX_SEATS or roster.size() != roles.size()
+		or relic_capacity_version not in [1, 2]
+		or (relic_capacity_version == 2 and catalog.get_info().id != RelicPilot.ROSTER)
 	):
 		return _error(&"INVALID_ROSTER")
 	var previous := 0
@@ -48,6 +52,8 @@ static func start(
 	var run := CoopRun.new(catalog)
 	run.match_id = id
 	run._random_targets = random_targets
+	run._end_action_version = end_action_version
+	run._relic_capacity_version = relic_capacity_version
 	run._roster.assign(roster)
 	run._preview_secret = ("coop-preview:" + id + ":" + seed).sha256_text()
 	run._vote_seed = int(RandomSource.new("coop_vote:" + seed).export_state().streams.map.seed)
@@ -63,6 +69,7 @@ static func start(
 		}, {}, "coop_%s_s%d" % [id, roster[index]], annual_maps)
 		if not created.ok:
 			return created
+		created.data.state.relic_capacity_version = relic_capacity_version
 		run._seats.append(created.data.state)
 		var states: Dictionary = created.data.rng_states
 		var personal := RandomSource.new("%s|seat:%d" % [seed, index + 1]).export_state()
@@ -230,6 +237,7 @@ func _enter_node(node_key: String) -> GameResult:
 		if not begun.ok:
 			return begun
 		_battle = begun.data.battle
+		_battle._end_action_version = _end_action_version
 	return _advance()
 
 
@@ -246,7 +254,7 @@ func _fight(index: int, action: String, payload: Dictionary) -> GameResult:
 	if action == "battle.action":
 		type = StringName(str(body.get("type", "")))
 		body.erase("type")
-		if type not in [&"play_card", &"end_turn", &"set_ally_target"]:
+		if type not in [&"play_card", &"end_turn", &"set_ally_target", &"cancel_end_turn"]:
 			return _error(&"INVALID_COMMAND")
 	var applied := _battle.submit(index + 1, ActionDraft.new(type, body))
 	if not applied.ok:
@@ -287,6 +295,8 @@ func _record_public_battle_events(events: Array[RuleEvent], acting_seat: int) ->
 		"round_started": ["round_index"],
 		"battle_finished": ["result", "reason"],
 		"seat_ended_action": [],
+		"seat_resumed_action": [],
+		"task_completed": [],
 	}
 	var players := {}
 	for index in _battle._seats.size():
@@ -314,7 +324,7 @@ func _record_public_battle_events(events: Array[RuleEvent], acting_seat: int) ->
 			continue
 		if kind == "card_played":
 			data["seat_no"] = acting_seat
-		if kind == "seat_ended_action":
+		if kind in ["seat_ended_action", "seat_resumed_action"]:
 			data["seat_no"] = _roster[int(event.data.seat_no) - 1]
 		_public_events.append({"type": kind, "source_id": source, "target_ids": targets, "data": data})
 
@@ -655,6 +665,9 @@ func view(seat_no: int, live: bool = true) -> Dictionary:
 	}
 	if live:
 		room_view["voted_seats"] = _votes.keys().map(func(i): return _roster[i])
+	if live:
+		room_view["end_action_version"] = _end_action_version
+		room_view["relic_capacity_version"] = _relic_capacity_version
 	return room_view
 
 
@@ -702,6 +715,8 @@ func _copy() -> CoopRun:
 	work._rng.assign(_rng)
 	work._battle = _battle
 	work._random_targets = _random_targets
+	work._end_action_version = _end_action_version
+	work._relic_capacity_version = _relic_capacity_version
 	work._serial = _serial
 	work._votes = _votes.duplicate()
 	work._confirmation = _confirmation.duplicate(true)

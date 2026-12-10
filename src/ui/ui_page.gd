@@ -1,6 +1,8 @@
 class_name UiPage
 extends Control
 
+const CardIntroduction = preload("res://src/ui/card_introduction.gd")
+
 signal action_requested(draft: Dictionary)
 signal local_selection_changed(selection: Dictionary)
 
@@ -20,6 +22,7 @@ var header: VBoxContainer
 var footer: VBoxContainer
 var _preview_card: UiOfferCard
 var _card_preview: PanelContainer
+var _preview_shade: ColorRect
 var _preview_delay := 0.0
 var _preview_leave_delay := 0.0
 var _preview_pinned := false
@@ -206,9 +209,7 @@ func _process(delta: float) -> void:
 	if _preview_pinned or not is_instance_valid(_preview_card):
 		return
 	var point := get_global_mouse_position()
-	var over := _preview_card.get_global_rect().has_point(point) or _preview_card.has_focus()
-	if is_instance_valid(_card_preview):
-		over = over or _card_preview.get_global_rect().has_point(point)
+	var over := _over_card_reading_group(point)
 	if not over:
 		# Allow the pointer to cross the small gap into the scrollable details.
 		_preview_leave_delay += delta
@@ -222,59 +223,102 @@ func _process(delta: float) -> void:
 		_show_card_preview(false)
 
 
+func _over_card_reading_group(point: Vector2) -> bool:
+	var card := _preview_card.get_global_rect()
+	if card.has_point(point):
+		return true
+	if not is_instance_valid(_card_preview):
+		return false
+	var panel := _card_preview.get_global_rect()
+	if panel.has_point(point):
+		return true
+	var top := maxf(card.position.y, panel.position.y)
+	var bottom := minf(card.end.y, panel.end.y)
+	if point.y < top or point.y > bottom:
+		return false
+	return (card.end.x <= point.x and point.x <= panel.position.x) or (panel.end.x <= point.x and point.x <= card.position.x)
+
+
 func _show_card_preview(pinned: bool) -> void:
 	if not pinned and not automatic_card_details:
 		return
 	if not is_instance_valid(_preview_card):
 		return
 	if is_instance_valid(_card_preview):
-		_card_preview.queue_free()
-	_preview_pinned = pinned
+		if pinned:
+			_pin_card_preview()
+		return
+	if not pinned and (UiStyle.web_touch or _preview_side_space().size.x < 220 * minf(UiStyle.text_scale, 1.2)):
+		return
+	_preview_pinned = false
 	_card_preview = PanelContainer.new()
 	_card_preview.name = "CardDetails"
 	_card_preview.z_index = 400
-	var preview_style := UiStyle.box(Color("1d303e"))
-	preview_style.border_color = UiStyle.GREEN
-	preview_style.set_border_width_all(1)
-	preview_style.shadow_color = Color(0.02, 0.06, 0.07, .18)
-	preview_style.shadow_size = 8
-	_card_preview.add_theme_stylebox_override("panel", preview_style)
-	var width := minf(380 * minf(UiStyle.text_scale, 1.2), size.x - 28)
-	var content_rect := Rect2(_scroll.position, _scroll.size) if is_instance_valid(_scroll) else Rect2(Vector2(16, 110), size - Vector2(32, 170))
-	var height := minf(360 * UiStyle.text_scale, maxf(180, content_rect.size.y))
+	_card_preview.modulate.a = 0.0
+	var compact := UiStyle.web_touch and size.y < 420
+	_card_preview.add_theme_stylebox_override("panel", CardIntroduction.panel_style(compact))
+	var width := minf(400 * minf(UiStyle.text_scale, 1.2), size.x - 28)
+	var content := Rect2(_scroll.position, _scroll.size) if is_instance_valid(_scroll) else Rect2(Vector2.ZERO, size)
 	var card_rect := _preview_card.get_global_rect()
 	var x := card_rect.end.x - global_position.x + 8
 	if x + width > size.x - 12:
 		x = card_rect.position.x - global_position.x - width - 8
-	_card_preview.position = Vector2(clampf(x, 12, maxf(12, size.x - width - 12)), content_rect.position.y + 4)
-	_card_preview.size = Vector2(width, height)
+	var space := _preview_side_space()
+	if not UiStyle.web_touch and space.size.x >= 220 * minf(UiStyle.text_scale, 1.2):
+		width = minf(width, space.size.x)
+		x = space.position.x
+	# Attach in its reading lane. A panel briefly born over the card cancels
+	# the mouse press that granted that card keyboard focus.
+	_card_preview.size = Vector2(width, minf(400 * UiStyle.text_scale, size.y - 28))
+	_card_preview.position = Vector2(clampf(x, 12, maxf(12, size.x - width - 12)), content.position.y + 4)
 	add_child(_card_preview)
-	var column := VBoxContainer.new()
-	_card_preview.add_child(column)
-	add_text(column, _preview_card.text, 20, UiStyle.CREAM)
-	var scroller := ScrollContainer.new()
-	scroller.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroller.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	column.add_child(scroller)
-	var text_column := VBoxContainer.new()
-	text_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroller.add_child(text_column)
+	var introduction := CardIntroduction.new()
 	var detail := _preview_card.detail
-	add_text(text_column, _card_preview_text(detail), 16, UiStyle.CREAM)
-	var keyword_help := _card_preview_keyword_help(detail)
-	if not keyword_help.is_empty():
-		add_text(text_column, keyword_help, 14, Color("d2b989"))
-	var controls := add_row(column)
-	var pin := add_button(controls, "card:pin", ("关闭" if UiStyle.web_touch else "关闭 · Esc") if pinned else "固定 · I", {}, close_card_preview if pinned else func(): _show_card_preview(true))
+	var relic := detail.has("rx") or detail.has("campaign") or detail.has("hooks")
+	introduction.configure(_preview_card.definition_id, detail, _card_preview_text(detail), _card_preview_keyword_help(detail), relic, compact)
+	_card_preview.add_child(introduction)
+	var controls := introduction.controls
+	var pin := add_button(controls, "card:pin", "固定 · I", {}, func():
+		if _preview_pinned:
+			close_card_preview()
+		else:
+			_show_card_preview(true))
+	UiStyle.compact_button(pin, 14, 100, 44)
+	CardIntroduction.style_action(pin)
+	_place_card_preview(weakref(_card_preview), 0, pinned)
+	_place_card_preview.call_deferred(weakref(_card_preview), 3, pinned, true)
 	if pinned:
+		_pin_card_preview()
+
+
+func _pin_card_preview() -> void:
+	if _preview_pinned or not is_instance_valid(_card_preview):
+		return
+	_preview_pinned = true
+	var pin := _buttons["card:pin"] as Button
+	pin.text = "关闭" if UiStyle.web_touch else "取消固定 · I"
+	if UiStyle.web_touch:
+		_preview_shade = ColorRect.new()
+		_preview_shade.name = "CardDetailsBackdrop"
+		_preview_shade.color = Color(0.025, 0.05, 0.07, .78)
+		_preview_shade.z_index = 399
+		_preview_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		add_child(_preview_shade)
+		# GUI hit testing follows tree order, independently of visual z_index.
+		# Keep the backdrop behind the existing reading surface for real touches.
+		move_child(_preview_shade, _card_preview.get_index())
+		_preview_shade.gui_input.connect(func(event: InputEvent):
+			if (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed:
+				get_viewport().set_input_as_handled()
+				close_card_preview())
+		_place_card_preview(weakref(_card_preview), 0, true)
 		_preview_focus = get_viewport().gui_get_focus_owner()
 		for control in find_children("*", "Control", true, false):
 			if not _card_preview.is_ancestor_of(control) and control.focus_mode != Control.FOCUS_NONE:
 				_preview_focus_modes[control] = control.focus_mode
 				control.focus_mode = Control.FOCUS_NONE
-		pin.grab_focus()
-	_place_card_preview(weakref(_card_preview), 0)
-	_place_card_preview.call_deferred(weakref(_card_preview))
+		if _card_preview.is_visible_in_tree():
+			pin.grab_focus()
 
 
 func _card_preview_text(detail: Dictionary) -> String:
@@ -284,47 +328,90 @@ func _card_preview_text(detail: Dictionary) -> String:
 
 
 func _card_preview_keyword_help(detail: Dictionary) -> String:
-	return UiContentText.keyword_help(detail)
+	if detail.has("rx") or detail.has("campaign") or detail.has("hooks"):
+		return UiContentText.keyword_help(detail)
+	return UiContentText.describe_battle_card_glossary(detail)
 
 
-func _place_card_preview(panel_ref: WeakRef, frames_left: int = 3) -> void:
+func _place_card_preview(panel_ref: WeakRef, frames_left: int = 3, explicit: bool = false, settle_new: bool = false) -> void:
 	var panel := panel_ref.get_ref() as PanelContainer
 	if not is_inside_tree() or not is_instance_valid(panel) or panel != _card_preview or not is_instance_valid(_preview_card):
 		return
+	# Pinning keeps the existing reading surface, including pending layout callbacks.
+	if _preview_pinned and not UiStyle.web_touch and not settle_new:
+		return
 	if frames_left > 0:
-		get_tree().create_timer(0).timeout.connect(_place_card_preview.bind(panel_ref, frames_left - 1), CONNECT_ONE_SHOT)
+		get_tree().create_timer(0).timeout.connect(_place_card_preview.bind(panel_ref, frames_left - 1, explicit, settle_new), CONNECT_ONE_SHOT)
 		return
 	# Focus can arrive during page rebuilding, before the fixed header is laid out.
 	# Place the popup using the settled content region, never its temporary offsets.
 	var content := Rect2(_scroll.position, _scroll.size) if is_instance_valid(_scroll) else Rect2(Vector2(16, 110), size - Vector2(32, 170))
-	var width := minf(380 * minf(UiStyle.text_scale, 1.2), size.x - 28)
-	var height := minf(minf(360 * UiStyle.text_scale, maxf(160, content.size.y - 8)), size.y - 28)
+	var width := minf(400 * minf(UiStyle.text_scale, 1.2), size.x - 28)
+	var height := minf(minf(480 * UiStyle.text_scale, maxf(160, content.size.y - 8)), size.y - 28)
 	var card := _preview_card.get_global_rect()
 	var x := card.end.x - global_position.x + 8
 	if x + width > size.x - 12:
 		x = card.position.x - global_position.x - width - 8
-	if not _preview_pinned:
-		# Keep hover details outside the whole candidate grid, so moving to the
-		# next card never requires dismissing a popup first. Pinned details can
-		# use the full reading width and deliberately own input until closed.
-		var left := size.x
-		var right := 0.0
-		for candidate in _buttons.values():
-			if candidate is UiOfferCard and candidate.is_visible_in_tree():
-				var bounds: Rect2 = candidate.get_global_rect()
-				if bounds.intersects(Rect2(global_position + content.position, content.size)):
-					left = minf(left, bounds.position.x - global_position.x)
-					right = maxf(right, bounds.end.x - global_position.x)
-		var left_space := left - 20
-		var right_space := size.x - right - 20
-		var use_right := right_space >= left_space
-		width = minf(width, maxf(160 * minf(UiStyle.text_scale, 1.2), right_space if use_right else left_space))
-		x = size.x - width - 12 if use_right else 12.0
+	if not UiStyle.web_touch:
+		var space := _preview_side_space()
+		if space.size.x < 220 * minf(UiStyle.text_scale, 1.2):
+			if not explicit:
+				close_card_preview()
+				return
+		else:
+			width = minf(width, space.size.x)
+			x = space.position.x
+	else:
+		x = (size.x - width) * .5
+		height = minf(560 * minf(UiStyle.text_scale, 1.2), size.y - 24)
+
+	var introduction := panel.get_node("CardIntroduction")
+	var skin := panel.get_theme_stylebox("panel")
+	var natural: float = introduction.natural_height() + skin.get_minimum_size().y
+	height = minf(height, maxf(natural, 260 * minf(UiStyle.text_scale, 1.2)))
 	panel.size = Vector2(width, height)
-	panel.position = Vector2(clampf(x, 12, maxf(12, size.x - width - 12)), clampf(content.position.y + 4, 12, maxf(12, size.y - height - 12)))
+	var y := (size.y - height) * .5 if UiStyle.web_touch else clampf(content.position.y + 4, 12, maxf(12, size.y - height - 12))
+	panel.position = Vector2(clampf(x, 12, maxf(12, size.x - width - 12)), y)
+	if settle_new:
+		panel.modulate.a = 1.0
+		if UiStyle.web_touch and _preview_pinned:
+			(_buttons["card:pin"] as Button).grab_focus()
+
+
+func _route_card_preview_input(event: InputEvent) -> bool:
+	if not is_instance_valid(_card_preview):
+		return false
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE or (event.keycode == KEY_I and _preview_pinned):
+			close_card_preview()
+			get_viewport().set_input_as_handled()
+			return true
+		if event.keycode == KEY_I:
+			_show_card_preview(true)
+			get_viewport().set_input_as_handled()
+			return true
+	return _preview_pinned and UiStyle.web_touch
+
+
+func _preview_side_space() -> Rect2:
+	var content := Rect2(_scroll.position, _scroll.size) if is_instance_valid(_scroll) else Rect2(Vector2.ZERO, size)
+	var left := size.x
+	var right := 0.0
+	for candidate in _buttons.values():
+		if candidate is UiOfferCard and candidate.is_visible_in_tree():
+			var bounds: Rect2 = candidate.get_global_rect().intersection(Rect2(global_position + content.position, content.size))
+			if bounds.has_area():
+				left = minf(left, bounds.position.x - global_position.x)
+				right = maxf(right, bounds.end.x - global_position.x)
+	var left_space := maxf(0, left - 20)
+	var right_space := maxf(0, size.x - right - 20)
+	return Rect2(Vector2(right + 8, content.position.y), Vector2(right_space, content.size.y)) if right_space >= left_space else Rect2(Vector2(12, content.position.y), Vector2(left_space, content.size.y))
 
 
 func close_card_preview() -> void:
+	if is_instance_valid(_preview_shade):
+		_preview_shade.queue_free()
+	_preview_shade = null
 	if is_instance_valid(_card_preview):
 		remove_child(_card_preview)
 		_card_preview.queue_free()

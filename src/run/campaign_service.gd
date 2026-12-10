@@ -208,6 +208,9 @@ func choose(run: RunState, payload: Dictionary) -> GameResult:
 	return GameResult.success({"graduated": pending.kind == "grand" and run.term == 4 and run.find_node(run.current_node_id).term == 4})
 
 func _relic(run: RunState, pending: Dictionary, option: String, candidate: String, replace_id: String) -> GameResult:
+	var slots := RelicCapacity.limit(run, _catalog.get_definition("ruleset", run.ruleset_id).data)
+	if slots < 0 and not replace_id.is_empty():
+		return _error("run.campaign.replacement.unavailable")
 	if option == "skip":
 		run.money += 20
 		return GameResult.success(true)
@@ -218,7 +221,7 @@ func _relic(run: RunState, pending: Dictionary, option: String, candidate: Strin
 			run.money += 25
 			return GameResult.success(true)
 	if option == "convert":
-		if run.relics.size() < 3:
+		if not RelicCapacity.full(run.relics.size(), slots):
 			return _error("run.campaign.convert.requires_full")
 		run.money += 30
 		return GameResult.success(true)
@@ -226,7 +229,7 @@ func _relic(run: RunState, pending: Dictionary, option: String, candidate: Strin
 	var slot := 0
 	while used.has(slot):
 		slot += 1
-	if run.relics.size() >= 3:
+	if RelicCapacity.full(run.relics.size(), slots):
 		var replacement: Array = run.relics.filter(func(relic): return relic.relic_id == replace_id)
 		if replacement.is_empty():
 			return _error("run.campaign.replacement.required")

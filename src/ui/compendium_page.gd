@@ -573,6 +573,8 @@ func _focus_uid(uid: String, generation: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _route_card_preview_input(event):
+		return
 	if is_instance_valid(detail) or not visible:
 		return
 	if UiStyle.web_touch and is_instance_valid(_scroll):

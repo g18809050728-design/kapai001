@@ -19,7 +19,8 @@ func configure(relic: Dictionary, position_index: int) -> void:
 	var title := UiStyle.label(str(relic.get("definition_id", ""))) if not relic.is_empty() else "空槽%d" % (slot + 1)
 	text = ""
 	autowrap_mode = TextServer.AUTOWRAP_OFF
-	tooltip_text = ("槽%d · %s\n%s\n点击查看完整效果" % [slot + 1, title, UiContentText.describe_relic(relic.get("detail", {}))]) if not relic.is_empty() else "空槽%d · 点击查看装备和获取说明" % (slot + 1)
+	tooltip_text = title + " · 点击查看效果" if not UiStyle.web_touch else ""
+	accessibility_name = title + "\n" + UiContentText.describe_relic(relic.get("detail", {}))
 	for signal_value in [mouse_entered, mouse_exited, focus_entered, focus_exited]:
 		signal_value.connect(queue_redraw)
 

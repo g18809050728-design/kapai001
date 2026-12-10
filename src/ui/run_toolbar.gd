@@ -40,7 +40,7 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 	row.offset_bottom = -2
 	row.add_theme_constant_override("separation", 5 if UiStyle.web_touch else 12)
 	add_child(row)
-	var stacked_stats := UiStyle.web_touch and page.size.x < 430
+	var stacked_stats := UiStyle.web_touch and page.size.x < 700
 	var stats := BoxContainer.new()
 	stats.vertical = stacked_stats
 	stats.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -56,43 +56,65 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 		hp.add_theme_font_size_override("font_size", roundi(15 * minf(UiStyle.text_scale, 1.25)))
 		coins.add_theme_font_size_override("font_size", roundi(14 * minf(UiStyle.text_scale, 1.25)))
 	_main(row, "relics", str(options.relics_uid), "饰品", int(options.get("relics_count", 0)), options.relics_callback, "查看携带饰品的实际效果")
+	var equipment_scroll := UiRelicBeltScroll.new()
+	equipment_scroll.name = "RelicBeltScroll"
+	equipment_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	equipment_scroll.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	equipment_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	equipment_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	equipment_scroll.follow_focus = true
+	equipment_scroll.custom_minimum_size.y = 54
+	row.add_child(equipment_scroll)
+	MobileScroll.prepare_node(equipment_scroll)
+	equipment_scroll.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			equipment_scroll.scroll_horizontal += -92 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 92
+			equipment_scroll.accept_event())
 	var equipment := HBoxContainer.new()
 	equipment.name = "EquippedRelics"
 	equipment.add_theme_constant_override("separation", 4)
-	row.add_child(equipment)
-	equipment.visible = not UiStyle.narrow_touch(page.size)
+	equipment_scroll.add_child(equipment)
 	var relics: Array = page.view.get("relics", [])
-	var slot_limit := mini(3, int(page.view.get("relic_slots", 3)))
-	if UiStyle.web_touch and battle_hud:
-		slot_limit = relics.size() if page.size.x >= 760 else 0
-	for slot in range(0 if UiStyle.narrow_touch(page.size) else slot_limit):
-		var entry: Dictionary = {}
-		for relic in relics:
-			if int(relic.get("slot", relics.find(relic))) == slot:
-				entry = relic
+	var entries := relics.duplicate()
+	entries.sort_custom(func(a, b): return int(a.get("slot", 0)) < int(b.get("slot", 0)))
+	var slot_limit := int(page.view.get("relic_slots", 3))
+	if slot_limit < 0 and entries.is_empty():
+		slot_limit = 0
+	if slot_limit < 0:
+		slot_limit = entries.size()
+	for index in slot_limit:
+		var entry: Dictionary = entries[index] if index < entries.size() else {}
+		var slot := int(entry.get("slot", index))
 		var button := page.add_button(equipment, "toolbar:relic:" + str(slot), "", {}, func():
+			if not equipment_scroll.allows_activation():
+				return
 			close_menu()
+			page.close_card_preview()
 			page.call("_open_reference", "relics", str(entry.get("relic_id", entry.get("definition_id", "")))))
 		button.set_script(UiRelicSlotButton)
 		button.call("configure", entry, slot)
+		button.custom_minimum_size = Vector2(44, 44)
+		MobileScroll.prepare_node(button)
 		if not entry.is_empty():
 			_relic_buttons[str(entry.get("definition_id", ""))] = button
 	var journey := _label(row, str(options.get("journey", "")), 15, Color("d0d6c8"))
 	journey.name = "TopJourney"
-	journey.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	journey.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	journey.custom_minimum_size.x = 86 if UiStyle.web_touch else 148
 	journey.clip_text = true
 	journey.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	journey.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	journey.tooltip_text = journey.text
 	if UiStyle.web_touch and battle_hud:
 		journey.name = "TurnDdlValue"
-		journey.text = "第 %s 回合    DDL %s" % [page.view.get("round_index", 0), page.view.get("ddl", 0)]
+		journey.text = ("R%s · DDL%s" if page.size.x < 700 else "第 %s 回合    DDL %s") % [page.view.get("round_index", 0), page.view.get("ddl", 0)]
 		journey.add_theme_font_override("font", UiStyle.touch_reading_font())
-		journey.add_theme_font_size_override("font_size", roundi(17 * minf(UiStyle.text_scale, 1.25)))
+		journey.add_theme_font_size_override("font_size", roundi((14 if page.size.x < 700 else 17) * minf(UiStyle.text_scale, 1.25)))
 		var urgent := int(page.view.get("ddl", 0)) <= 3
 		journey.add_theme_color_override("font_color", Color("ffb59f") if urgent else Color("fff1cf"))
 	elif UiStyle.narrow_touch(page.size) and bool(options.get("show_map", true)):
 		journey.text = ""
+		journey.custom_minimum_size.x = 0
 	var navigation := HBoxContainer.new()
 	navigation.add_theme_constant_override("separation", 2 if UiStyle.web_touch else 6)
 	row.add_child(navigation)
@@ -100,6 +122,8 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 		_main(navigation, "map", str(options.map_uid), "地图", -1, options.map_callback, "查看完整本学年地图 · M")
 	if bool(options.get("show_deck", true)):
 		_main(navigation, "deck", str(options.deck_uid), "牌组", int(options.get("deck_count", 0)), options.deck_callback, "查看本局牌组、费用与完整效果 · D", bool(options.get("deck_as_pile", options.get("battle", false))))
+	if options.has("signal_callback"):
+		_main(navigation, "info", "coop:signals", "交流", -1, options.signal_callback, "发送快捷信号")
 	_toggle = _main(navigation, "settings", str(options.toggle_uid), "菜单", -1, toggle_menu, "冒险菜单：记录、帮助、演出与进度 · F10 / Esc")
 	_build_menu()
 	resized.connect(_fit_menu)

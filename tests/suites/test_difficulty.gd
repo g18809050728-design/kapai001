@@ -68,6 +68,7 @@ func run() -> Array[String]:
 			old.manifest_id = RelicPilot.BASE
 			old.content_version = catalog.get_info().content_version
 			old.payload.run.manifest_id = RelicPilot.BASE
+			old.payload.run.erase("relic_capacity_version")
 			old.payload.run.campaign.erase("rx_uses")
 			old.payload.run.campaign.erase("rx_state")
 			old.content_hash = ContentDB.PREVIOUS_FOUR_YEAR_HASH

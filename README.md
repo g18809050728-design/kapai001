@@ -1,5 +1,11 @@
 # 《交大四年：DDL战争》设计与实施入口
 
+2026-12-10 名词解释改为效果／解释页签，逐项排版并保留阅读位置，触屏实际点击修复；已发布 `20261210-card-glossary-navigation`。[设计与验证](docs/plans/2026-12-10-card-glossary-navigation.md) · [实渲与回滚](artifacts/verification/card-glossary-navigation-20261210/README.md)。
+
+2026-12-10 卡牌介绍已优化并发布：牌名、属性与效果分层，词条开关与 I 原位固定保持；[前后对比与验证](artifacts/verification/card-introduction-20261210/README.md)。
+
+2026-12-10：[最近一周反馈修复](docs/plans/2026-12-10-weekly-feedback-plan.md)已发布 `20261210-weekly-feedback`，并追加 `20261210-unlimited-relics` 到[现有公网](https://47.93.245.237/)。覆盖队伍状态、升级对比、连续读卡、地图与房间导航，以及新局结束撤销／最后确认、快捷交流和任务完成表现。旧合作局按原规则恢复；新正式局和新合作局使用无限饰品能力2。[周反馈实测](artifacts/verification/weekly-feedback-20261210/README.md) · [无限饰品、战斗阅读、分片修复与未完成出口](artifacts/verification/unlimited-relics-20261210/README.md)
+
 2026-11-26 新手教程（UIR-082）：新游戏开局在地图显示 3 页（精力/金钱/DDL、路线预选、专注/手牌/回合），首场战斗继续 3 页并指向真实任务意图/DDL、专注装置和结束回合；可跳过、可从主菜单重看。只改显示与输入隔离，不写档案教程标记，不改规则/数值/命令/RNG/存档。见[设计](docs/plans/2026-11-26-new-game-tutorial-design.md)、[需求](动作或者图片描述/需求台账.md)与[实渲/验证](artifacts/verification/tutorial-20261126/README.md)。
 
 2026-11-27 教程文本实体（UIR-094）：文本编辑器新增「教程」分类，6 个分页实体共 60 个字段可编辑（章节、标题、正文、词条、末页按钮）；保存后下次打开教程生效，重置回到当前默认；不改触发、页数、锚点、规则、命令、RNG 与存档。见[设计与验证](docs/plans/2026-11-27-tutorial-text-entities.md)与[编辑器实渲](artifacts/verification/tutorial-20261127/text-editor/editor-tutorial-entity.png)。

@@ -685,7 +685,7 @@ func _render_reward() -> void:
 			_relic_reward_slots("reward:" + id, id + ":replace")
 	var summary := "已选：" + UiStyle.label(selected) if not selected.is_empty() else "请选择一个候选；查看说明不会领取奖励。"
 	if relic and _relics_full() and not selected.is_empty():
-		summary += " · 装备槽已满，请选择换下的饰品" if replacement.is_empty() else " · 换下 " + _relic_name(replacement)
+				summary += " · 装备容量已满，请选换下的饰品" if replacement.is_empty() else " · 换下 " + _relic_name(replacement)
 	var skip_bonus := int(item.get("rx_skip_bonus", 0))
 	var skip_summary := "确认跳过这项奖励？"
 	if skip_bonus > 0:
@@ -873,7 +873,7 @@ func _relic_campaign_footer(offer: Dictionary) -> void:
 	var replacement := str(_choices.get("campaign:replace", "")) if option == "claim" else ""
 	var quote := _preview_quote(offer, option, target, replacement)
 	var gain := int(quote.get("money_delta", 0))
-	var summary := "点选候选饰品 · 装备 %d/%d" % [_array(view.get("relics")).size(), int(view.get("relic_slots", 3))]
+	var summary := "点选候选饰品 · 已装备 " + RelicCapacity.caption(_array(view.get("relics")).size(), int(view.get("relic_slots", 3)))
 	var caption := "确认领取"
 	var converting: bool = option == "convert" or (option == "claim" and quote.get("ok", false) and gain > 0)
 	if option == "skip":
@@ -956,11 +956,11 @@ func _relic_effect_column(parent: Node, title: String, detail: Dictionary) -> vo
 
 
 func _replacement_picker(parent: Node, uid_prefix: String, choice_key: String) -> void:
-	add_text(parent, "%d个装备槽 · 选择替换后失去的旧效果" % int(view.get("relic_slots", 3)) if _relics_full() else "当前装备槽 · 领取后保留已有饰品", 17)
+	add_text(parent, "%d 个装备槽已满 · 将失去的旧效果" % int(view.get("relic_slots", 3)) if _relics_full() else "已装备全部保留 · 获取后继续装备", 17)
 	var grid := _grid(parent)
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var relics := _array(view.get("relics"))
-	for index in int(view.get("relic_slots", 3)):
+	for index in maxi(relics.size(), int(view.get("relic_slots", 3))):
 		var panel := add_panel(grid)
 		panel.add_theme_constant_override("separation", 4)
 		var style := UiStyle.box(Color("253947"))
@@ -1020,7 +1020,7 @@ func _target_grid(parent: Node, prefix: String, mode: String, key: String, callb
 	for index in cards.size():
 		var card: Dictionary = cards[index]
 		var id := str(card.card_id)
-		var button := add_card(grid, prefix + ":" + mode + ":" + id, str(card.definition_id), _dict(card.get("detail")), _card_name(card) + " · 第%d张" % (index + 1), _choices.get(key, "") == id, func(): callback.call(card))
+		var button := add_card(grid, prefix + ":" + mode + ":" + id, str(card.definition_id), _dict(card.get("detail")), _card_name(card), _choices.get(key, "") == id, func(): callback.call(card))
 		if mode == "upgrade" and not card.get("upgrade_detail") is Dictionary:
 			button.tooltip_text = "已达最高等级；可查看当前卡文。"
 	if cards.is_empty():
@@ -2118,8 +2118,6 @@ func _open_inspector(kind: String, populate: bool = true) -> void:
 	for index in cards.size():
 		var entry: Dictionary = cards[index]
 		var caption := _card_name(entry)
-		if not touch:
-			caption += " · 第%d张" % (index + 1)
 		var card := add_card(grid, "inspect:card:" + str(entry.get("card_id", index)), str(entry.get("definition_id", "")), _dict(entry.get("detail")), caption, false, func(): pass)
 		card.pressed.connect(func():
 			if scroll.allows_activation():
@@ -2228,6 +2226,8 @@ func _open_reference(kind: String, relic_id: String = "") -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _route_card_preview_input(event):
+		return
 	if is_instance_valid(_map_details_layer) and _map_details_layer.visible:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 			_close_mobile_map_details()
@@ -2255,7 +2255,7 @@ func _input(event: InputEvent) -> void:
 			_open_full_map()
 		get_viewport().set_input_as_handled()
 		return
-	if _preview_pinned and event is InputEventMouseButton and not _card_preview.get_global_rect().has_point(event.position):
+	if UiStyle.web_touch and _preview_pinned and event is InputEventMouseButton and not _card_preview.get_global_rect().has_point(event.position):
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:

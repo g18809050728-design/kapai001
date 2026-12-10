@@ -111,9 +111,10 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 			if effect.op in ["upgrade_card", "remove_card"]:
 				var choices: Array = option.get("eligible_card_ids", [])
 				if effect.get("all_eligible", false):
-					page.add_text(pane, "符合条件的卡牌 %d 张" % choices.size(), 15, UiStyle.CREAM)
+					page.add_text(pane, "符合条件的卡牌 %d 张 · 每张升级一级" % choices.size(), 15, UiStyle.CREAM)
+					_deck_picker(page, pane, "event:batch", personal, choices, true)
 				else:
-					var picked := _deck_picker(page, pane, key, personal, choices)
+					var picked := _deck_picker(page, pane, key, personal, choices, effect.op == "upgrade_card")
 					if not picked.is_empty():
 						payload.selection_ids.append(picked)
 					permitted = permitted and not picked.is_empty()
@@ -124,7 +125,7 @@ static func _event(page: Variant, pane: VBoxContainer, room: Dictionary, persona
 					if not picked.is_empty():
 						payload.selection_ids.append(picked)
 					permitted = permitted and not picked.is_empty()
-			elif effect.op == "gain_relic" and personal.get("relics", []).size() >= int(personal.get("relic_slots", 3)):
+			elif effect.op == "gain_relic" and RelicCapacity.view_full(personal):
 				var replacement := _relic_replacement(page, pane, personal, key)
 				if not replacement.is_empty():
 					payload.replace_relic_id = replacement
@@ -168,7 +169,7 @@ static func _rest(page: Variant, pane: VBoxContainer, room: Dictionary, personal
 	elif selected not in ["", "heal"]:
 		for option: Dictionary in rest.get("options", []):
 			if option.option_id == selected:
-				payload.card_instance_id = _deck_picker(page, pane, "rest:card", personal, option.eligible_card_ids)
+				payload.card_instance_id = _deck_picker(page, pane, "rest:card", personal, option.eligible_card_ids, selected == "upgrade")
 				valid = option.enabled and not payload.card_instance_id.is_empty()
 	var footer: HBoxContainer = page.add_row(page.footer)
 	page._action(footer, "coop:rest:skip", "跳过", "rest.confirm", {"node_id": room.current_node_id, "option_id": "skip"})
@@ -177,7 +178,7 @@ static func _rest(page: Variant, pane: VBoxContainer, room: Dictionary, personal
 
 static func _shop(page: Variant, pane: VBoxContainer, room: Dictionary, personal: Dictionary) -> void:
 	var shop: Dictionary = page._dict(personal.get("shop"))
-	page.add_text(pane, "生活费 %d" % int(personal.get("money", 0)), 19, UiStyle.BRASS)
+	page.add_text(pane, "生活费 %d · 购买商品／移除卡牌" % int(personal.get("money", 0)), 15 if UiStyle.web_touch else 19, UiStyle.BRASS).tooltip_text = "升级卡牌可在休息或校园服务进行。"
 	var row := _cards(page, pane)
 	var stock_id := str(page.selections.get("shop", ""))
 	var payload := {"node_id": room.current_node_id, "shop_id": shop.get("shop_id", "")}
@@ -199,7 +200,7 @@ static func _shop(page: Variant, pane: VBoxContainer, room: Dictionary, personal
 		payload.type = "buy_item"
 		payload.stock_id = key
 		valid = not sold and price <= int(personal.get("money", 0))
-		if kind == "relic" and personal.get("relics", []).size() >= int(personal.get("relic_slots", 3)):
+		if kind == "relic" and RelicCapacity.view_full(personal):
 			payload.replace_relic_id = _relic_replacement(page, pane, personal, key)
 			valid = valid and not payload.replace_relic_id.is_empty()
 	var removal: Dictionary = page._dict(shop.get("removal"))
@@ -223,7 +224,7 @@ static func _reward(page: Variant, pane: VBoxContainer, personal: Dictionary) ->
 		var target := _candidate_picker(page, pane, "reward:" + key, item.get("candidates", []), item.get("candidate_details", {}), relic)
 		var payload := {"offer_id": offer.offer_id, "item_id": key, "candidate_id": target, "option_id": "claim"}
 		var valid: bool = not target.is_empty() or item.get("candidates", []).is_empty()
-		if relic and personal.get("relics", []).size() >= int(personal.get("relic_slots", 3)):
+		if relic and RelicCapacity.view_full(personal):
 			payload.replace_relic_id = _relic_replacement(page, pane, personal, "reward:" + key)
 			valid = valid and not payload.replace_relic_id.is_empty()
 		var row: HBoxContainer = page.add_row(page.footer)
@@ -280,10 +281,10 @@ static func _campaign(page: Variant, pane: VBoxContainer, room: Dictionary, pers
 		for id: String in _all_cards(personal):
 			if previews.get("%s|%s|" % [selected, id], {}).get("ok", false):
 				eligible.append(id)
-		target = _deck_picker(page, pane, "campaign:" + selected, personal, eligible)
+		target = _deck_picker(page, pane, "campaign:" + selected, personal, eligible, selected == "upgrade")
 	elif selected in ["card", "claim", "convert"]:
 		target = _candidate_picker(page, pane, "campaign:" + selected, offer.candidates, offer.details, kind == "relic")
-		if selected == "claim" and personal.get("relics", []).size() >= int(personal.get("relic_slots", 3)):
+		if selected == "claim" and RelicCapacity.view_full(personal):
 			replacement = _relic_replacement(page, pane, personal, "campaign:" + target)
 	if not target.is_empty():
 		payload.candidate_id = target
@@ -318,7 +319,8 @@ static func _pick(page: Variant, parent: Node, key: String, id: String, caption:
 
 
 static func _cards(page: Variant, parent: Node) -> HBoxContainer:
-	var scroll := ScrollContainer.new()
+	var scroll := MobileScroll.TapScroll.new()
+	MobileScroll.prepare_node(scroll)
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.follow_focus = true
@@ -327,7 +329,9 @@ static func _cards(page: Variant, parent: Node) -> HBoxContainer:
 
 
 static func _card(page: Variant, row: Node, key: String, value: String, id: String, detail: Dictionary, caption: String, relic: bool = false) -> UiOfferCard:
-	return page.add_card(row, "coop:pick:" + key + ":" + value, id, detail, caption, page.selections.get(key) == value, func(): page.choose(key, value), relic)
+	return page.add_card(row, "coop:pick:" + key + ":" + value, id, detail, caption, page.selections.get(key) == value, func():
+		if not row.get_parent().has_method("allows_activation") or row.get_parent().allows_activation():
+			page.choose(key, value), relic)
 
 
 static func _candidate_picker(page: Variant, parent: Node, key: String, candidates: Array, details: Dictionary, relic: bool = false) -> String:
@@ -340,16 +344,69 @@ static func _candidate_picker(page: Variant, parent: Node, key: String, candidat
 	return str(page.selections.get(key, ""))
 
 
-static func _deck_picker(page: Variant, parent: Node, key: String, personal: Dictionary, eligible: Array) -> String:
+static func _deck_picker(page: Variant, parent: Node, key: String, personal: Dictionary, eligible: Array, upgrading: bool = false) -> String:
 	if eligible.is_empty():
 		return ""
+	var picked := str(page.selections.get(key, ""))
+	if upgrading:
+		for card: Dictionary in personal.get("cards", []):
+			if str(card.card_id) == picked and picked in eligible:
+				_upgrade_comparison(page, parent, key, card)
 	var row := _cards(page, parent)
 	for card: Dictionary in personal.get("cards", []):
 		if card.card_id in eligible:
 			var id := str(card.definition_id)
-			_card(page, row, key, str(card.card_id), id, page._dict(card.get("detail")), UiStyle.label(id))
-	var picked := str(page.selections.get(key, ""))
+			var offer := _card(page, row, key, str(card.card_id), id, page._dict(card.get("detail")), UiStyle.label(id))
+			if upgrading:
+				offer.pressed.connect(page.focus_upgrade_comparison)
 	return picked if picked in eligible else ""
+
+
+static func _upgrade_comparison(page: Variant, parent: Node, key: String, card: Dictionary) -> void:
+	var after: Dictionary = page._dict(card.get("upgrade_detail"))
+	if after.is_empty():
+		page.add_text(parent, "这张卡已无下一等级。", 16, UiStyle.BRASS)
+		return
+	var pane: VBoxContainer = page.room_panel(parent)
+	pane.name = "UpgradeComparison"
+	page.add_text(pane, "%s · 等级 %d → %d" % [UiStyle.label(str(card.definition_id)), int(card.get("upgrade_level", 0)), int(card.get("upgrade_level", 0)) + 1], 14 if UiStyle.web_touch else 17, UiStyle.BRASS)
+	var compact: bool = UiStyle.web_touch or page.size.x < 1000
+	var current: Dictionary = page._dict(card.get("detail"))
+	var which := str(page.selections.get(key + ":face", "current"))
+	var controls: HBoxContainer = page.add_row(pane)
+	if compact:
+		for id: String in ["current", "after"]:
+			var button := _pick(page, controls, key + ":face", id, "当前" if id == "current" else "升级后")
+			if id == which:
+				button.set_pressed_no_signal(true)
+				if not button.text.begins_with("✓"):
+					button.text = "✓ " + button.text
+				UiStyle.button_skin(button, "selected", true)
+	var surfaces: Array = [which] if compact else ["current", "after"]
+	var row: HBoxContainer = page.add_row(pane)
+	for id: String in surfaces:
+		var column := VBoxContainer.new()
+		column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(column)
+		var detail := current if id == "current" else after
+		if not compact:
+			page.add_text(column, "当前" if id == "current" else "升级后", 16, UiStyle.BRASS)
+		var surface: Node = page.add_row(column) if compact else column
+		var face := CardFaceView.new()
+		face.configure(CardDisplayModel.from_card(detail, str(card.definition_id)))
+		face.custom_minimum_size = Vector2(88, 111) if compact else Vector2(170, 247)
+		face.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		face.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		surface.add_child(face)
+		page.add_text(surface, UiContentText.describe_card(detail), 14 if compact else 15, UiStyle.CREAM)
+	var before_text := UiContentText.describe_card(current)
+	var after_text := UiContentText.describe_card(after)
+	if before_text != after_text:
+		var changes: Array[String] = []
+		for line in after_text.split("\n"):
+			if not before_text.split("\n").has(line):
+				changes.append(line)
+		page.add_text(pane, "★ 变化：" + "；".join(changes), 13, UiStyle.BRASS)
 
 
 static func _all_cards(personal: Dictionary) -> Array:

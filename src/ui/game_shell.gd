@@ -297,7 +297,8 @@ func refresh() -> void:
 	if current.run is Dictionary and web_account_state in PLAYABLE_ACCOUNT_STATES:
 		data.difficulty = current.run.get("difficulty", "normal")
 		data.character_id = current.run.get("character_id", "")
-		data.relic_slots = current.run.get("relic_slots", 3)
+		var relic_capacity := int(current.run.get("relic_capacity_version", 1))
+		data.relic_slots = -1 if relic_capacity == 2 else current.run.get("relic_slots", 3)
 	if page == null or _page_key != screen:
 		if page != null:
 			if page is BattleScreen:
@@ -897,7 +898,7 @@ func _test_battle_data(test_view: Dictionary) -> Dictionary:
 	for relic_id in battle.get("relics", []):
 		relics.append({"definition_id": str(relic_id), "relic_id": str(relic_id), "slot": relics.size(), "detail": battle.get("relic_details", {}).get(str(relic_id), {}).duplicate(true)})
 	data["relics"] = relics
-	data["relic_slots"] = maxi(3, relics.size())
+	data["relic_slots"] = -1 if bool(data.get("relic_capacity_version", false)) else maxi(3, relics.size())
 	var year := int(test_view.get("run", {}).get("term", 0))
 	data["year_label"] = "测试 · 第 %d 学年" % year if year > 0 else "测试实验"
 	return data

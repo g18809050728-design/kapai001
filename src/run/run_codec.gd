@@ -31,6 +31,7 @@ const FIELDS := {
 	"awaiting_ending": TYPE_BOOL,
 	"ending_draft": TYPE_DICTIONARY,
 	"campaign": TYPE_DICTIONARY,
+	"relic_capacity_version": TYPE_INT,
 }
 const SUMMARY_FIELDS := {
 	"run_id": TYPE_STRING,
@@ -199,6 +200,10 @@ static func decode(data: Dictionary, catalog: ContentDB, coop_used_services: Dic
 	if not issues.is_empty():
 		return corrupt(issues)
 	var state := RunState.new(record)
+	# Upgrade only the decoded single-player copy. Journaled cooperative runs are
+	# bound by their start allocation and must retain their original receipts.
+	if state.manifest_id == RelicPilot.ROSTER and not state.run_id.begins_with("coop_") and state.relic_capacity_version == 1:
+		state.relic_capacity_version = 2
 	state.coop_used_services = coop_used_services.duplicate()
 	for node in state.nodes:
 		if node.context.has("event"):
@@ -209,7 +214,7 @@ static func decode(data: Dictionary, catalog: ContentDB, coop_used_services: Dic
 		state.pending_reward = RewardOffer.create(record.pending_reward)
 	if record.settlement != null:
 		state.settlement = TermSettlement.create(record.settlement)
-	issues.append_array(state.validate(int(rules.run.relic_slots)))
+	issues.append_array(state.validate(RelicCapacity.limit(state, rules)))
 	return GameResult.success(state) if issues.is_empty() else corrupt(issues)
 
 
@@ -241,7 +246,7 @@ static func decode_summary(data: Dictionary) -> GameResult:
 
 static func _validate_structure(data: Dictionary) -> Array[String]:
 	var issues: Array[String] = []
-	shape(data, FIELDS, "run", issues, ["campaign"])
+	shape(data, FIELDS, "run", issues, ["campaign", "relic_capacity_version"])
 	if data.has("campaign") and data.campaign is Dictionary:
 		CampaignService.validate(data.campaign, issues, RelicPilot.expanded(data.get("manifest_id")), data.get("manifest_id") == RelicPilot.ROSTER)
 	if not issues.is_empty():

@@ -168,7 +168,7 @@ def verify_tls():
     room = check(first.post(base + "/coop/rooms", json={"request_id": str(uuid4())}), 201)
     worker = worker_for(room["room_id"])
     path = base + "/coop/rooms/" + room["room_id"]
-    ws_path = ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1"
+    ws_path = ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2"
     with connected(first, ws_path) as stream:
         host = stream.receive_json()
         assert host["seat_no"] == 1
@@ -269,7 +269,7 @@ def verify_directory():
     assert not listing(peer)[locked_id]["has_password"]
     assert join(visitor, locked_id)["seat_no"] == 3
 
-    ws_path = ORIGIN.replace("https://", "wss://", 1) + base + f"/coop/rooms/{locked_id}/stream?protocol_version=1"
+    ws_path = ORIGIN.replace("https://", "wss://", 1) + base + f"/coop/rooms/{locked_id}/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2"
     with connected(host, ws_path) as first, connected(peer, ws_path) as second, connected(visitor, ws_path) as third:
         for ws in (first, second, third):
             ws.receive_json()
@@ -302,7 +302,7 @@ def verify_management():
             "request_id": str(uuid4()), "invite_code": room["invite_code"],
         }))
         path = base + "/coop/rooms/" + room["room_id"]
-        return room, path, ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1"
+        return room, path, ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2"
 
     room, path, ws_path = create()
     with connected(host, ws_path) as a:
@@ -409,7 +409,7 @@ def verify():
     second_seat = check(second.post(base + "/coop/rooms/join", json=join_request))
     assert second_seat["seat_no"] == 2
     assert check(second.get(base + "/me/coop/rooms"))["rooms"][0]["room_id"] == room_id
-    ws_path = ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1"
+    ws_path = ORIGIN.replace("https://", "wss://", 1) + path + "/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2"
     for rejected, headers in [(outsider, {}), (first, {"Origin": "https://foreign.test"})]:
         try:
             with connected(rejected, ws_path, headers=headers):
@@ -556,9 +556,100 @@ def verify():
     print("Coop MySQL/" + ("WSS" if use_tls else "ASGI stream") + " checks passed")
 
 
+def verify_weekly():
+    host, _ = signup(31)
+    guest, _ = signup(32)
+    room = check(host.post(base + "/coop/rooms", json={"request_id": str(uuid4()), "is_public": True,
+                                                        "room_name": "每周反馈验证", "password": "room-password"}), 201)
+    check(guest.post(base + "/coop/lobby/join", json={"request_id": str(uuid4()), "room_id": room["room_id"], "password": "room-password"}))
+    room_id = room["room_id"]
+    worker = worker_for(room_id)
+    path = ORIGIN.replace("https://", "wss://", 1) + base + "/coop/rooms/" + room_id + "/stream?protocol_version=1&capabilities=end_action_v2,unlimited_relics_v2"
+
+    old_relic_client = path.replace(",unlimited_relics_v2", "")
+    with connected(host, old_relic_client) as legacy:
+        state = legacy.receive_json()
+        assert send_command(legacy, draft(state, "lobby.start", {}))["error"] == "VERSION_MISMATCH"
+
+    def signal_reply(ws):
+        for _ in range(30):
+            response = ws.receive_json()
+            if response["type"] == "coop.signal":
+                return response
+        raise AssertionError("missing signal")
+
+    with connected(host, path) as a, connected(guest, path) as b:
+        a.receive_json()
+        b.receive_json()
+        for stream, role in ((a, "P01"), (b, "P04")):
+            command(stream, view(stream), "lobby.set_character", {"character_id": role})
+            command(stream, view(stream), "lobby.set_ready", {"ready": True})
+        command(a, ready_view(a), "lobby.start", {})
+        opening = view(a)
+        node = opening["reachable_node_ids"][0]
+        with engine.connect() as db:
+            journal = one(db, "SELECT journal_seq FROM coop_rooms WHERE room_id=:room", room=room_id)["journal_seq"]
+        a.send_json({"type": "coop.signal", "phase_id": opening["phase_id"], "kind": "route", "target_id": node})
+        sent, received = signal_reply(a), signal_reply(b)
+        assert sent["accepted"] and sent == received and received["seat_no"] == 1
+        assert received["expires_at_ms"] > timestamp() and received["target_id"] == node
+        a.send_json({"type": "coop.signal", "phase_id": opening["phase_id"], "kind": "wait", "target_id": ""})
+        assert signal_reply(a)["error"] == "SIGNAL_RATE_LIMITED"
+        b.send_json({"type": "coop.signal", "phase_id": opening["phase_id"], "kind": "task", "target_id": "private-candidate"})
+        assert signal_reply(b)["error"] == "INVALID_TARGET"
+        assert view(a)["revision"] == opening["revision"]
+        with engine.connect() as db:
+            assert one(db, "SELECT journal_seq FROM coop_rooms WHERE room_id=:room", room=room_id)["journal_seq"] == journal
+        print("Signals: real sender/target, fanout, limit, target privacy, unchanged revision and MySQL journal")
+        for stream in (a, b):
+            command(stream, view(stream), "route.vote", {"node_id": node})
+        state_a, state_b = view(a), view(b)
+        assert state_a["battle"]["end_action_version"] == 2
+        payload = {"type": "end_turn", "battle_id": state_a["battle"]["battle_id"], "round_index": 1}
+        simultaneous = draft(state_b, "battle.action", payload)
+        ended = draft(state_a, "battle.action", payload)
+        assert send_command(a, ended)["accepted"]
+        assert send_command(b, simultaneous)["error"] == "ROUND_END_CONFIRMATION_REQUIRED"
+        assert send_command(a, ended)["accepted"]
+        assert view(a)["battle"]["round_index"] == 1
+        with worker.lock:
+            worker.close()
+        restored = view(a)
+        assert restored["battle"]["can_cancel_end"]
+        command(a, restored, "battle.action", {**payload, "type": "cancel_end_turn"})
+        assert not view(a)["battle"]["team"][0]["ended"]
+        command(b, view(b), "battle.action", payload)
+        final = draft(view(a), "battle.action", {**payload, "confirm_round_end": True})
+        command_started = monotonic()
+        assert send_command(a, final)["accepted"]
+        latency = (monotonic() - command_started) * 1000
+        advanced = view(a)
+        assert advanced["battle"]["round_index"] == 2
+        assert send_command(a, final)["accepted"]
+        assert view(a)["revision"] == advanced["revision"]
+        with worker.lock:
+            worker.close()
+        assert view(a)["battle"]["round_index"] == 2
+        print(f"End action v2: simultaneous final gate, repeat, cancellation, worker recovery, one round; final {latency:.1f}ms")
+    try:
+        with connected(host, old_relic_client) as legacy:
+            legacy.receive_json()
+            raise AssertionError("an incompatible client entered an ability-2 run")
+    except WebSocketDisconnect as error:
+        assert error.code == 1008
+    except ConnectionClosedError as error:
+        assert error.rcvd.code == 1008 and error.rcvd.reason == "VERSION_MISMATCH"
+    host.close()
+    guest.close()
+    with worker.lock:
+        worker.close()
+    print("Weekly feedback " + ("TLS WSS" if use_tls else "ASGI/MySQL") + " checks passed")
+
+
 if __name__ == "__main__":
     with network():
         verify_tls() if use_tls else verify()
         if not use_tls:
             verify_directory()
         verify_management()
+        verify_weekly()

@@ -76,7 +76,7 @@ func prepare(run: RunState, action: Variant) -> GameResult:
 				run,
 				str(stock.definition_id),
 				str(payload.get("replace_relic_id", "")),
-				int(rules.run.relic_slots)
+				RelicCapacity.limit(run, rules)
 			)
 			if not validated.ok:
 				return validated
@@ -146,10 +146,13 @@ func validate_relic(
 		if str(relic.relic_id) == replace_relic_id:
 			replacement_slot = int(relic.slot)
 	if not replace_relic_id.is_empty():
+		if slots < 0:
+			return _error(GameConstants.ERROR_INVALID_ARGUMENT, "transaction.relic.replacement_unavailable")
 		if replacement_slot < 0:
 			return _error(GameConstants.ERROR_INVALID_TARGET, "transaction.relic.replace_invalid")
 		return GameResult.success(replacement_slot)
-	for slot in range(slots):
+	# With no capacity, at most count+1 slots need examination, including gaps.
+	for slot in range(occupied.size() + 1 if slots < 0 else slots):
 		if not occupied.has(slot):
 			return GameResult.success(slot)
 	return _error(GameConstants.ERROR_LIMIT_REACHED, "transaction.relic.slots_full")
