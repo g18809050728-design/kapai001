@@ -342,26 +342,7 @@ func _tasks() -> void:
 		_transparent_target(intent_hit)
 		intent_hit.accessibility_name = "查看 %s 的意图和特性" % UiStyle.label(str(task.get("definition_id", "")))
 		intent_hit.accessibility_description = page._task_intent_text(task)
-		var phase_count := int(task.get("phase_count",1))
 		var actor_bounds := _field(Rect2(x,250,width,167))
-		if phase_count > 1:
-			var phase_bounds := _field(Rect2(x,237,width,24))
-			phase_bounds.position.y = maxf(phase_bounds.position.y, intent_bounds.end.y + 2)
-			var phase_index := int(task.get("phase_index", 1))
-			var phase_caption := "第 %d / %d 阶段" % [phase_index, phase_count]
-			var phase_transition := "最终阶段" if phase_index == phase_count else "完成后进入下一阶段"
-			var phase_pixels := maxi(13, minimum_text)
-			var phase_font := stage.get_theme_font("font", "Label")
-			var phase_text := phase_caption + " · " + phase_transition
-			if phase_font.get_string_size(phase_text, HORIZONTAL_ALIGNMENT_LEFT, -1, phase_pixels).x > width:
-				phase_text = phase_caption + "\n" + phase_transition
-				phase_bounds.size.y = maxf(phase_bounds.size.y, phase_font.get_height(phase_pixels) * 2)
-			var phase_label := _text(stage, phase_bounds, phase_text, 13, SOFT, HORIZONTAL_ALIGNMENT_CENTER)
-			phase_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-			phase_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			var actor_top := maxf(actor_bounds.position.y, phase_label.position.y + phase_label.size.y)
-			actor_bounds.size.y = maxf(1, actor_bounds.end.y - actor_top)
-			actor_bounds.position.y = actor_top
 		var frame := _actor(actor_bounds,id,str(task.get("definition_id","")),"task",int(task.get("phase_index",1)))
 		var remaining := int(task.get("work_remaining",0))
 		var maximum := maxi(1,int(task.get("work_max",1)))
@@ -387,6 +368,7 @@ func _tasks() -> void:
 		task_title.name = "TaskTitle_"+id.validate_node_name()
 		task_title.max_lines_visible = 1
 		task_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		TaskHealthPhases.annotate(task_title, task)
 		var target_bounds := _field(Rect2(x,243,width,174))
 		var target_top := maxf(target_bounds.position.y, intent_bounds.end.y + 2)
 		target_bounds.size.y = maxf(1, target_bounds.end.y - target_top)

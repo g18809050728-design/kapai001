@@ -1,5 +1,8 @@
 # 注册、登录与游客入口重做
 
+
+2026-12-11 当前规则：用户名支持 2–24 个 Unicode 文字、数字及下划线，密码 6–128 字符；迁移 `0013_unicode_usernames`。旧规范与 SQL 快照保留历史含义。当前设计：[/opt/kapai001/docs/plans/2026-12-11-battle-return-signup.md](/opt/kapai001/docs/plans/2026-12-11-battle-return-signup.md)。
+
 2026-11-21 · HTTPS 内测构建 `20261121-account-entry`。从原内测地址 `https://localhost:18443/` 打开游戏，在主菜单右上角选择「登录」。远程内测通过现有 SSH 隧道访问。[内测运维说明](../../server/README.md)
 
 - 登录表单收集用户名或邮箱和密码，提供密码显示、找回密码和账号创建入口。只有管理员在密码验证通过后看到动态码。桌面表单使用游戏内校园场景作为配图，短窗口为单列滚动表单。账号表单采用密码管理器的 `username`、`current-password`、`new-password` 和 `one-time-code` 字段。[Steam 登录](https://store.steampowered.com/login/) · [HTML autocomplete](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete)

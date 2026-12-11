@@ -7,7 +7,7 @@
         finish_current_run: '当前冒险尚未保存。请完成当前选择或重试保存。',
         invalid_credentials: '用户名、邮箱或密码有误，请重试。',
         email_unverified: '请打开注册验证邮件中的链接，激活账号后再登录。',
-        username_invalid: '用户名需为 3–24 位字母、数字或下划线，首位为字母或数字。',
+        username_invalid: '用户名为 2–24 个字符，支持中文等文字、数字和下划线，首位为文字或数字。',
         username_taken: '这个用户名已被占用，请换一个。',
         username_already_set: '此账号已设置用户名。请重新打开账号面板。',
         password_mismatch: '两次输入的密码不一致。',
@@ -405,9 +405,9 @@
     function usernameField(form) {
         const input = field(form, '用户名', 'username');
         input.autocomplete = 'username';
-        input.minLength = 3;
+        input.minLength = 2;
         input.maxLength = 24;
-        input.pattern = '[A-Za-z0-9][A-Za-z0-9_]{2,23}';
+        input.pattern = '[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}_]{1,23}';
         input.autocapitalize = 'none';
         input.spellcheck = false;
         hint(input, statuses.username_invalid);
@@ -420,7 +420,7 @@
         input.autocapitalize = 'none';
         input.spellcheck = false;
         input.maxLength = 128;
-        if (isNew) input.minLength = 12;
+        if (isNew) input.minLength = 6;
         const wrap = element('div', '');
         wrap.className = 'account-password';
         input.before(wrap);
@@ -732,7 +732,7 @@
         const form = element('form', '', body);
         usernameField(form);
         const password = passwordField(form, '密码', 'password', true);
-        hint(password, '使用 12–128 个字符。');
+        hint(password, '使用 6–128 个字符。');
         passwordField(form, '确认密码', 'confirmation', true);
         formSubmit(form, '注册', async values => {
             if (values.password !== values.confirmation) throw new Error('password_mismatch');
@@ -792,7 +792,7 @@
         const legacy = kind === 'verify';
         startPanel(legacy ? 'legacy-password' : 'reset', legacy ? '设置账号密码' : '重置密码');
         const form = element('form', '', body);
-        hint(passwordField(form, '新密码', 'password', true), '使用 12–128 个字符。');
+        hint(passwordField(form, '新密码', 'password', true), '使用 6–128 个字符。');
         passwordField(form, '确认密码', 'confirmation', true);
         formSubmit(form, '保存密码', async values => {
             if (values.password !== values.confirmation) throw new Error('password_mismatch');

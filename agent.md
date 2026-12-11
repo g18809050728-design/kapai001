@@ -1,5 +1,9 @@
 # Agent 工作约定
 
+2026-12-11 多血条序号简化（§0.20.117 / UIR-107）：按用户要求移除额外分段条，仅在敌怪名称行显示 `1/3` → `2/3` → `3/3`。已发布 `20261211-health-phase-index`，保留上一版 `20261211-p03-target-requirements`；其他包内 2,574 项资源字节一致，API/数据库未变。原生单人 317 项、短横屏联机 270 项、成品 26 项通过，公网 13 分片核验通过。[/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md](/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md)。
+
+2026-12-11 多血条与结算返回（§0.20.115 / UIR-106）：单人/联机分段显示剩余与总血条；单人结算固定同排返回，联机结算可直接回大厅；账号支持中文等 Unicode 名称与至少 6 位密码。公网 Web 与两项 API 已发布 `20261211-battle-return-signup`，数据库 `0013_unicode_usernames`。最终原生单人 245、联机桌面 247、短横屏 264 项通过，公网 13 分片与双账号重连结算核对通过。浏览器已验证真实账号表单，完整游戏浏览器/自然四年和实体手机出口保留。记录：[/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md](/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md)。
+
 2026-12-10 名词解释阅读（§0.20.111 / UIR-105）：同一介绍内「卡牌效果／名词解释」页签取代底部展开框；词条逐项排版、完整滚动、独立恢复阅读位置，I 原位固定保持，触屏遮罩点击顺序已修复。公网 Web 已发布 `20261210-card-glossary-navigation`，上一版 `20261210-card-introduction` 保留；API／数据库未变。无头和原生各 707 项、固定回归 180 项通过；浏览器加载仍崩溃复位，未记作浏览器内验收通过。[设计](docs/plans/2026-12-10-card-glossary-navigation.md) · [实渲、实测与回滚](artifacts/verification/card-glossary-navigation-20261210/README.md)。
 
 2026-12-10 卡牌介绍层级（§0.20.110 / UIR-104）：牌名加粗独占一行，去掉重复和列表序号，类型／当前费用／作用目标分组，效果逐条换行，词条使用绘制箭头和整行开关；I 原位固定保持。公网 Web 已发布 `20261210-card-introduction`，API／数据库未变，上一版 `20261210-card-inline-pin` 保留。[设计](docs/plans/2026-12-10-card-introduction.md) · [实渲与验收边界](artifacts/verification/card-introduction-20261210/README.md)。

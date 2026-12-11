@@ -1,5 +1,9 @@
 # 《交大四年：DDL战争》设计与实施入口
 
+2026-12-11 多血条序号简化（§0.20.117 / UIR-107）：按用户要求移除额外分段条，仅在敌怪名称行显示 `1/3` → `2/3` → `3/3`。已发布 `20261211-health-phase-index`，保留上一版 `20261211-p03-target-requirements`；其他包内 2,574 项资源字节一致，API/数据库未变。原生单人 317 项、短横屏联机 270 项、成品 26 项通过，公网 13 分片核验通过。[/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md](/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md)。
+
+2026-12-11 多血条与结算返回（§0.20.115 / UIR-106）：单人/联机分段显示剩余与总血条；单人结算固定同排返回，联机结算可直接回大厅；账号支持中文等 Unicode 名称与至少 6 位密码。公网 Web 与两项 API 已发布 `20261211-battle-return-signup`，数据库 `0013_unicode_usernames`。最终原生单人 245、联机桌面 247、短横屏 264 项通过，公网 13 分片与双账号重连结算核对通过。浏览器已验证真实账号表单，完整游戏浏览器/自然四年和实体手机出口保留。记录：[/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md](/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md)。
+
 2026-12-10 名词解释改为效果／解释页签，逐项排版并保留阅读位置，触屏实际点击修复；已发布 `20261210-card-glossary-navigation`。[设计与验证](docs/plans/2026-12-10-card-glossary-navigation.md) · [实渲与回滚](artifacts/verification/card-glossary-navigation-20261210/README.md)。
 
 2026-12-10 卡牌介绍已优化并发布：牌名、属性与效果分层，词条开关与 I 原位固定保持；[前后对比与验证](artifacts/verification/card-introduction-20261210/README.md)。
@@ -90,6 +94,8 @@
 
 | 阅读入口 | 内容与状态 |
 |---|---|
+| [共享开发连接包使用说明](docs/共享开发连接包使用说明.md) | 已授权的专用开发账号，Windows 双击启动器或 Mac/Linux 脚本直接打开 `/opt/kapai001`，无需接收方再提交公钥 |
+| [VS Code 连接服务器与项目：图文指南](docs/VSCode连接服务器与项目指南.md) | SSH 私钥配置、连接 `47.93.245.237`、打开 `/opt/kapai001`、端口转发与排错，附 8 张官方操作截图 |
 | [程序启动指南](docs/程序启动指南.md) | Windows 开发、Linux 正式服务启动、MySQL 连接实查及管理员创建与登录 |
 | [screen 部署与长期运行指南](docs/screen部署指南.md) | 当前服务器现状、screen 后台运行与重连、API 可选接管、更新、备份和恢复 systemd |
 | [账号、MySQL 与云存档实施计划](docs/plans/2026-11-21-account-cloud-save-plan.md) | 当前版已发布为公网主程序，见[发布记录](docs/plans/2026-11-21-production-accounts-release.md)及[账号服务部署说明](server/README.md) |

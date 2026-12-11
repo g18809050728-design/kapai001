@@ -143,7 +143,7 @@ func _verify() -> void:
 		var before := _commands.size()
 		var enemy_id := str(state.battle.tasks[0].task_id)
 		var buff_id := "coop:battle:status:" + enemy_id + ":feebleness"
-		_check(_page.press(buff_id) and _page._management_confirm.dialog_text.contains("当前层数 2"), "enemy status opens the live rules and stack count")
+		_check(_page.press(buff_id) and _page._management_confirm.find_children("*", "Label", true, false).any(func(label): return label.text.contains("当前层数 2")), "enemy status opens the live rules and stack count")
 		_page._management_confirm.canceled.emit()
 		await process_frame
 		_check(_commands.size() == before, "status detail sends no battle command")
@@ -240,12 +240,60 @@ func _verify() -> void:
 	_generation["2"] = _room.attach("2", _now).generation
 	_snapshot()
 	_check(_page.press("coop:resume") and _room.snapshot("1").phase_id == state.phase_id, "host resumes the same phase after teammate returns")
+	await _test_health_phases(loaded.data)
 	if seat_count == 4:
 		await _test_rooms(loaded.data)
 	for failure in _failures:
 		push_error(failure)
 	print("Coop UI: %d checks, %d failures, commands %s" % [_checks, _failures.size(), JSON.stringify(_commands)])
 	quit(0 if _failures.is_empty() else 1)
+
+
+func _test_health_phases(catalog: ContentDB) -> void:
+	var original: Dictionary = _page.room.duplicate(true)
+	var inputs: Array[Dictionary] = []
+	for i in original.seats.size():
+		var cards: Array[Dictionary] = []
+		for j in 12:
+			cards.append({"card_id": "phases_%d_%d" % [i, j], "definition_id": "R3-C-01", "upgrade_level": 0})
+		inputs.append({"battle_id": "health_phases", "encounter_id": "FY_B1", "character_id": CHARACTERS[i],
+			"vitality": 72, "max_vitality": 72, "cards": cards, "relics": [],
+			"rng_state": RandomSource.new("42").export_state().to_dictionary()})
+	var begun := CoopBattle.begin(catalog, inputs)
+	_check(begun.ok, "real multiphase boss starts")
+	if not begun.ok:
+		return
+	var battle: CoopBattle = begun.data.battle
+	for phase in range(1, 4):
+		var display := original.duplicate(true)
+		display.battle = battle.view(1)
+		display.events = []
+		_page.receive({"type": "room_snapshot", "data": display})
+		for frame in 5:
+			await process_frame
+		var markers := _page._battle.find_children("*", "Label", true, false).filter(func(label): return label.has_meta("phase_index"))
+		_check(markers.size() == 1, "cooperative boss has visible health stages")
+		if markers.size() == 1:
+			var marker: Control = markers[0]
+			_check(marker.get_meta("phase_index") == phase and marker.get_meta("phase_count") == 3, "cooperative ordinal follows actual phase")
+			_check(_page.get_global_rect().encloses(marker.get_global_rect()), "boss health count stays on screen")
+			_check(marker.text.begins_with("%d/3  " % phase) and marker.get_child_count() == 0, "cooperative phase is text only")
+			_check(marker.name == "Nameplate", "cooperative phase stays on name line")
+		await _capture("boss-phase-%d" % phase)
+		if phase < 3:
+			# Isolated damage fixture: the public card command performs the actual transition.
+			battle._shared.tasks[0].work_remaining = 1
+			battle._seats[0].player.focus = 3
+			var board := battle.view(1)
+			var result := battle.submit(1, ActionDraft.new(&"play_card", {
+				"card_instance_id": board.personal.hand[0].card_id, "target_ids": [board.tasks[0].task_id]}))
+			_check(result.ok, "card command advances the boss phase")
+			if not result.ok:
+				break
+			battle = result.data.battle
+	_page.receive({"type": "room_snapshot", "data": original})
+	for frame in 5:
+		await process_frame
 
 
 func _test_weekly_completion() -> void:
@@ -611,6 +659,12 @@ func _test_rooms(catalog: ContentDB) -> void:
 	_snapshot()
 	await _capture("settled")
 	_check(_page._buttons.has("coop:result:deck"), "settlement offers access to the personal deck")
+	_check(_page._buttons.has("coop:result:rooms"), "settlement has a direct return to the multiplayer lobby")
+	_check_target("coop:result:rooms")
+	var settled := JSON.stringify(_room.snapshot("1"))
+	_check(_page.press("coop:result:rooms"), "settlement returns through the visible lobby button")
+	_check(_page.room.is_empty() and _room_request.operation in ["lobby", "list"], "return disconnects and requests the room list")
+	_check(JSON.stringify(_room.snapshot("1")) == settled, "return preserves the authoritative settled room")
 
 
 func _open_fixture(catalog: ContentDB, kind: String, event_id: String = "") -> bool:

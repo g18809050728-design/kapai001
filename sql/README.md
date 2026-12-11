@@ -1,5 +1,8 @@
 # 正式数据库迁移与分析
 
+
+2026-12-11 当前规则：用户名支持 2–24 个 Unicode 文字、数字及下划线，密码 6–128 字符；迁移 `0013_unicode_usernames`。旧规范与 SQL 快照保留历史含义。当前设计：[/opt/kapai001/docs/plans/2026-12-11-battle-return-signup.md](/opt/kapai001/docs/plans/2026-12-11-battle-return-signup.md)。
+
 本包来自正式库 `kapai_prod`，快照时间为 2026-12-02 08:38:27 UTC。源库使用 MySQL 8.0.45、InnoDB、`utf8mb4_0900_ai_ci`，Alembic 版本为 `0009_match_details`。
 
 | 文件 | 用途 |

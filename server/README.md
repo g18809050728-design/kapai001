@@ -1,5 +1,7 @@
 # 账号服务开发与运维
 
+2026-12-11 公网账号故障已恢复：服务器重启后磁盘空间不足导致 MySQL 启动失败，账号会话返回 503。原数据库已恢复，清理可下载缓存并将数据库失败重试改为 10 秒间隔、不限重试窗口。真实登录、会话、云存档读取与权限检查通过；数据库和当前 Web／API 版本保持。[原因、实测与边界](../artifacts/verification/login-recovery-20261211/README.md)
+
 Windows 开发、当前 Linux 服务启动、数据库实查与管理员创建入口见[程序启动指南](../docs/程序启动指南.md)。
 
 当前服务器的 screen 后台运行、API 接管、更新及恢复步骤见 [screen 部署与长期运行指南](../docs/screen部署指南.md)。
@@ -61,3 +63,8 @@ Web 构建通过 `KAPAI_BUILD_VERSION=版本 sh tools/export_web.sh <目录>` �
 `KAPAI_COOP_WORKERS` 控制每个 API 进程启动的规则进程上限，默认 1。不同房间可并行提交，同一房间继续按 MySQL 行锁和命令序号提交。房间以 ID 分配到规则进程。调整进程数后，访问原房时由数据库检查点和已确认命令恢复。每个活跃规则进程各加载一份正式内容，进程数须按预发布容量与资源实测选择。 [联机容量记录](../artifacts/verification/online-coop-g8-optimization/README.md)
 
 隔离 MySQL 执行 `alembic -c server/alembic.ini upgrade head`。当前联机迁移为 `0012_coop_room_name`。`PYTHONPATH=server python server/tests/coop_integration.py` 使用 `kapai_coop_verify` 独立测试库和候选环境配置。该测试创建真实登录账号，并核对会话握手、数据库命令、恢复、房间目录和密码权限。[联机实施计划](../docs/plans/2026-12-05-online-coop-implementation.md#7-阶段执行)
+
+
+2026-12-11 账号规则调整（UIR-106）：注册、重置和首次设密支持 6–128 字符密码；用户名允许 2–24 个 Unicode 文字、数字、组合符和下划线，首位为文字或数字，按 NFC 与小写规范化。迁移 `0013_unicode_usernames` 将唯一用户名列扩为 utf8mb4_bin；不修改旧账号、密码哈希、角色或会话。见[设计与验证](../docs/plans/2026-12-11-battle-return-signup.md)。管理员 CLI 仍保留原 12 字符要求。
+
+生产状态 2026-12-11：两项 API 均使用 `/opt/kapai-api/releases/20261211-battle-return-signup`，迁移 `0013_unicode_usernames`，旧规则包字节保持。Web `20261211-battle-return-signup`；先前状态为历史记录。验证与回滚：[/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md](/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md)。

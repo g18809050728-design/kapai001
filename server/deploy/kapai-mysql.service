@@ -1,6 +1,7 @@
 [Unit]
 Description=Kapai isolated MySQL instance
 After=network.target
+StartLimitIntervalSec=0
 
 [Service]
 User=mysql
@@ -8,6 +9,7 @@ Group=mysql
 RuntimeDirectory=kapai-mysql
 ExecStart=/usr/sbin/mysqld --no-defaults --datadir=/var/lib/kapai-mysql --socket=/run/kapai-mysql/mysql.sock --skip-networking --mysqlx=OFF --pid-file=/run/kapai-mysql/server.pid --innodb-buffer-pool-size=128M
 Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=multi-user.target

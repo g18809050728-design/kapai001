@@ -114,14 +114,15 @@ func preview(state: BattleState, draft: ActionDraft) -> GameResult:
 	result.effective_card = face.duplicate(true)
 	result.known_effects = _visible_effects(face)
 	if bool(face.get("v3", false)):
-		for requirement: Variant in face.get("requirements", []):
-			if not _v3_condition(state, requirement):
-				_add_preview_error(
-					result,
-					GameConstants.ERROR_INVALID_TARGET,
-					"error.play.requirement_invalid",
-					{"card_instance_id": card_id}
-				)
+		# A task card without a selection checks each candidate below. A selected
+		# target must come from this draft, before a resolution has been created.
+		if (str(face.get("target", "")) != "task" or not target_ids.is_empty()) and not _v3_requirements_met(state, face, target_ids):
+			_add_preview_error(
+				result,
+				GameConstants.ERROR_INVALID_TARGET,
+				"error.play.requirement_invalid",
+				{"card_instance_id": card_id}
+			)
 		var per_turn := int(face.get("limits", {}).get("per_instance_per_turn", 0))
 		if per_turn > 0 and not _test_switch("ignore_limits"):
 			var limit_key := BattleState.counter_key(
@@ -333,12 +334,17 @@ func _validate_preview_targets(
 			{"replace_unit_id": replace_unit_id}
 		)
 	var candidates := _target_candidates(state, target, not area_primary)
+	var had_candidates := not candidates.is_empty()
+	if str(face.get("target", "")) == "task" and bool(face.get("v3", false)):
+		candidates = candidates.filter(func(candidate: Dictionary) -> bool:
+			return _v3_requirements_met(state, face, [str(candidate.id)])
+		)
 	if target_ids.is_empty():
 		if candidates.is_empty():
 			_add_preview_error(
 				result,
 				GameConstants.ERROR_INVALID_TARGET,
-				"error.play.no_target",
+				"error.play.requirement_invalid" if had_candidates else "error.play.no_target",
 				{"target": target}
 			)
 		else:
@@ -2700,6 +2706,21 @@ func _relative_task_targets(state: BattleState, mode: String) -> Array[String]:
 	return result
 
 
+func _v3_requirements_met(state: BattleState, face: Dictionary, target_ids: Array) -> bool:
+	for requirement: Variant in face.get("requirements", []):
+		if not _v3_condition(state, requirement, {"target_ids": target_ids}):
+			return false
+	return true
+
+
+func _v3_condition_target_ids(state: BattleState, context: Dictionary) -> Array[String]:
+	if context.has("target_ids"):
+		var targets: Array[String] = []
+		targets.assign(context.target_ids)
+		return targets
+	return _v3_effect_target_ids(state, {})
+
+
 func _v3_condition(state: BattleState, condition: Variant, context: Dictionary = {}) -> bool:
 	if typeof(condition) != TYPE_DICTIONARY:
 		return false
@@ -2849,17 +2870,17 @@ func _v3_condition(state: BattleState, condition: Variant, context: Dictionary =
 			return bool(context.get("link_work", false))
 		"target_has_status":
 			var status_id := str(condition.get("status", ""))
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				if _status_stacks(state, status_id, target_id) > 0:
 					return true
 			return false
 		"target_still_alive":
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				if _task_index(state, target_id) >= 0:
 					return true
 			return false
 		"target_status_kinds":
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				var kinds := _v3_debuff_kinds(state, target_id).size()
 				if condition.has("min") and kinds < int(condition.min):
 					continue
@@ -2868,13 +2889,13 @@ func _v3_condition(state: BattleState, condition: Variant, context: Dictionary =
 				return true
 			return false
 		"target_has_any_timed_debuff":
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				for status_id in ["vulnerability", "weakness", "brittle"]:
 					if _status_stacks(state, status_id, target_id) > 0:
 						return true
 			return false
 		"target_has_induced":
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				if _status_stacks(state, "induced", target_id) > 0:
 					return true
 			return false
@@ -2882,7 +2903,7 @@ func _v3_condition(state: BattleState, condition: Variant, context: Dictionary =
 			if typeof(state.resolution) != TYPE_DICTIONARY:
 				return false
 			var snapshot: Dictionary = state.resolution.get("v3_target_induced_snapshot", {})
-			for target_id in _v3_effect_target_ids(state, {}):
+			for target_id in _v3_condition_target_ids(state, context):
 				if bool(snapshot.get(target_id, false)):
 					return true
 			return false

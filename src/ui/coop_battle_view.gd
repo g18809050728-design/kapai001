@@ -293,6 +293,10 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 		_anchor_actor(actor, task_width * (1.15 if UiStyle.web_touch else 1.04), intent_height - (8 if UiStyle.web_touch else 7), INF)
 		var label := UiStyle.label(definition)
 		var detail := TaskIntentText.describe(intent, task, _dict(_board.get("status_rules")))
+		if int(task.get("phase_count", 1)) > 1:
+			var total := int(task.phase_count)
+			var current := int(task.get("phase_index", 1))
+			detail = "剩余 %d 条血条 / 共 %d 条 · 当前第 %d 条\n" % [total - current + 1, total, current] + detail
 		if target > 0:
 			detail = ("范围：所有存活队员" if area else "目标：" + str(coop.seat_label(target))) + "\n" + detail
 		var choose := _actor_target(tile, "coop:battle:target:" + id, label, func():
@@ -334,6 +338,7 @@ func _draw_actors(stage: HBoxContainer, required: Dictionary) -> void:
 
 		_actor_footer(tile, id, int(task.work_remaining), int(task.get("work_max", task.work_remaining)), slots[id],
 			Color("c26753"), label, " · 盾 %d" % int(task.shield) if int(task.shield) > 0 else "")
+		TaskHealthPhases.annotate(tile.get_node("Nameplate"), task)
 
 
 func _update_action_state(ally: Dictionary, label: Label) -> void:

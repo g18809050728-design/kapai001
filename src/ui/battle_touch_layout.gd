@@ -167,7 +167,6 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	var height := slot.custom_minimum_size.y
 	var previous_stage := stage
 	stage = slot
-	var phase_count := int(task.get("phase_count", 1))
 	var entries := BattleStatusSlot.entries(page.view, id, false)
 	var inline_meter := compact_meters or width >= 216
 	var status_width := _status_width(entries.size(), width) if not inline_meter else 0.0
@@ -217,10 +216,9 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	var work := _hud_text(slot, value_rect, caption % [current, maximum, task.shield], 15, Color("ffd6b3"))
 	work.name = "TaskWorkValue_" + id.validate_node_name()
 	page._task_meters[id] = {"fill": fill, "label": work, "width": meter_width, "maximum": maximum, "caption": caption}
-	if phase_count > 1:
-		task_name += "  %s/%s" % [task.phase_index, phase_count]
 	var title := _hud_text(slot, name_rect, task_name, 15)
 	title.name = "TaskTitle_" + id.validate_node_name()
+	TaskHealthPhases.annotate(title, task)
 	if not entries.is_empty():
 		if inline_meter:
 			_status_bar(id, Rect2(width - status_edge, numbers_top - status_edge, status_edge, status_edge), false)

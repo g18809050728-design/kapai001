@@ -1402,7 +1402,9 @@ func _draw_result() -> void:
 		routes[year].append(node_title(stop))
 	for year: int in routes:
 		add_text(pane, "第 %d 学年 · %s" % [year, " → ".join(routes[year])], 15, UiStyle.CREAM)
-	_button(footer, "coop:result:deck", "查看本人牌组", _show_deck)
+	var actions := add_row(footer)
+	_button(actions, "coop:result:deck", "查看本人牌组", _show_deck)
+	_button(actions, "coop:result:rooms", "返回联机大厅", _back_to_rooms, "primary")
 
 
 func _node(id: String) -> Dictionary:

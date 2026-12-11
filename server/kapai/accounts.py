@@ -1,6 +1,5 @@
 import hashlib
 import os
-import re
 import secrets
 import smtplib
 import ssl
@@ -46,10 +45,12 @@ def normalize_email(value):
 
 
 def normalize_username(value):
-    value = value.strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_]{2,23}", value):
+    value = unicodedata.normalize("NFC", value.strip().lower())
+    if not 2 <= len(value) <= 24 or not value[0].isalnum() or any(
+        char != "_" and unicodedata.category(char)[0] not in "LNM" for char in value
+    ):
         raise HTTPException(422, "username_invalid")
-    return value.lower()
+    return value
 
 
 def public_user(row):
@@ -137,17 +138,17 @@ class Email(BaseModel):
 
 
 class Login(BaseModel):
-    identifier: str = Field(min_length=3, max_length=254, validation_alias=AliasChoices("identifier", "email"))
+    identifier: str = Field(min_length=2, max_length=254, validation_alias=AliasChoices("identifier", "email"))
     password: str = Field(min_length=1, max_length=128)
 
 
 class Registration(BaseModel):
-    username: str = Field(min_length=3, max_length=24)
-    password: str = Field(min_length=12, max_length=128)
+    username: str = Field(min_length=2, max_length=24)
+    password: str = Field(min_length=6, max_length=128)
 
 
 class Username(BaseModel):
-    username: str = Field(min_length=3, max_length=24)
+    username: str = Field(min_length=2, max_length=24)
 
 
 class Token(BaseModel):
@@ -155,11 +156,11 @@ class Token(BaseModel):
 
 
 class Reset(Token):
-    password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=6, max_length=128)
 
 
 class Verification(Token):
-    password: str | None = Field(default=None, min_length=12, max_length=128)
+    password: str | None = Field(default=None, min_length=6, max_length=128)
 
 
 class Deletion(BaseModel):

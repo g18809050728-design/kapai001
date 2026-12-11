@@ -64,6 +64,7 @@ func _initialize() -> void:
 		"test_cards_v3_engine",
 		"test_cards_v3_p01",
 		"test_cards_v3_p03",
+		"test_p03_target_requirements",
 		"test_cards_v3_p04",
 		"test_cards_v3_p02",
 		"test_cards_v3_r3",

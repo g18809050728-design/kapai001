@@ -404,6 +404,7 @@ du -sh /var/log/kapai001-screen /var/backups/kapai001
 | `Address already in use` | 用 `ss -lntp 'sport = :18445'` 查监听来源，保留单一托管方式 |
 | screen 刚启动就消失 | `tail -n 80 /var/log/kapai001-screen/api.log`；检查快照路径、依赖、环境配置及 MySQL |
 | 网页正常但登录或云存档失败 | 检查 18445 就绪入口及 Nginx `/api/v1/` 转发；网页能打开不代表 API 正常 |
+| 提示“账号服务暂时不可用”，接口为 `database_unavailable` | 检查 `systemctl status kapai-mysql`、`journalctl -u kapai-mysql -n 80` 与 `df -h /`；若为 OS error 28，先清理经核实可重新下载的缓存或扩容，再恢复原服务。不要删除数据库或 redo 文件。2026-12-11 已安装 10 秒间隔且不限窗口的数据库重试配置，详见[恢复记录](../artifacts/verification/login-recovery-20261211/README.md) |
 | `origin_rejected` | `KAPAI_ORIGIN` 要与页面协议、主机和端口完全相同；正式站沿用现有配置 |
 | `database_not_migrated` | 检查是否连接到预期生产库及其迁移版本，不要删除数据库重建 |
 | 网站 502 | 检查 API 是否在 18445 运行及 `/var/log/nginx/error.log`；screen 模式不能用 systemd 的 inactive 单独判断故障 |

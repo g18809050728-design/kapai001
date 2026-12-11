@@ -1,0 +1,95 @@
+{
+  "retrieved_date": "2026-12-11",
+  "publisher": "Microsoft / Visual Studio Code documentation",
+  "use": "Unmodified official UI screenshots for the requested Chinese connection tutorial; these are examples, not captures of the current server.",
+  "images": [
+    {
+      "file": "01-remote-ssh-extension.png",
+      "title": "安装 Remote - SSH 扩展",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh-tutorial",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh-tutorial/remote-ssh-extension.png",
+      "bytes": 23017,
+      "width": 1102,
+      "height": 223,
+      "sha256": "4f2228feb7a88633f2a140b9254e192ddcee4bff25acd5554c752702306f5808",
+      "content_type": "image/png"
+    },
+    {
+      "file": "02-remote-commands.png",
+      "title": "打开远程命令菜单",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh-tutorial",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh-tutorial/remote-ssh-commands.png",
+      "bytes": 3813,
+      "width": 1210,
+      "height": 238,
+      "sha256": "a317596d23e17f3b9e11117d81964daef0284418fa57167ceec7b7a9bacc2eff",
+      "content_type": "image/png"
+    },
+    {
+      "file": "03-ssh-command-input.png",
+      "title": "添加 SSH 连接命令",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/ssh-command-input.png",
+      "bytes": 7457,
+      "width": 1190,
+      "height": 164,
+      "sha256": "6afe8233fbd4bbd54c7dd2fa0cdca400c7477d7f86ee88caa4c5df3611490929",
+      "content_type": "image/png"
+    },
+    {
+      "file": "04-select-linux.png",
+      "title": "选择远程 Linux 平台",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/ssh-select-platform.png",
+      "bytes": 3373,
+      "width": 1198,
+      "height": 210,
+      "sha256": "07076bdb3bb82e856a67218c7214626871cbfd0d96ce8e9f1b24a21c337f9823",
+      "content_type": "image/png"
+    },
+    {
+      "file": "05-ssh-statusbar.png",
+      "title": "查看 SSH 连接状态",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/ssh-statusbar.png",
+      "bytes": 2413,
+      "width": 480,
+      "height": 158,
+      "sha256": "b7d6fc432fdc9b6bb0f524db085486eb714eb9fef79f2f8a5c4289bee20ad4fd",
+      "content_type": "image/png"
+    },
+    {
+      "file": "06-open-remote-folder.png",
+      "title": "打开远程文件夹",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/ssh-open-folder.png",
+      "bytes": 6408,
+      "width": 1190,
+      "height": 310,
+      "sha256": "8dfc9ddff98ceeabe06070946f213553f957a6f779432d8bd8065e9eb9867ebf",
+      "content_type": "image/png"
+    },
+    {
+      "file": "07-remote-explorer.png",
+      "title": "从远程资源管理器重新连接",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/ssh-explorer-connect.png",
+      "bytes": 14256,
+      "width": 786,
+      "height": 500,
+      "sha256": "852c3271835b06d5ce1b4b9d59281b74e09baf9a566089044ce139a77f0a390a",
+      "content_type": "image/png"
+    },
+    {
+      "file": "08-forward-port.png",
+      "title": "转发远程端口",
+      "source_page": "https://code.visualstudio.com/docs/remote/ssh",
+      "source_image": "https://code.visualstudio.com/assets/docs/remote/ssh/forward-port-ssh.png",
+      "bytes": 35405,
+      "width": 2313,
+      "height": 433,
+      "sha256": "0bbbf53b0146f3327ef313ec236e0a0c97515b7c50ed6ecdc3fe55d3a0e74765",
+      "content_type": "image/png"
+    }
+  ]
+}

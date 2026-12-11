@@ -2033,8 +2033,14 @@ func _render_summary() -> void:
 		"abandoned": "你主动结束了本局",
 	}
 	add_text(header, str(reasons.get(summary.get("reason", ""), "本次冒险已结束")), 21, UiStyle.RED if summary.get("result", "") == "lost" else UiStyle.INK)
-	for uid in ["summary:retry", "summary:menu"]:
-		_buttons[uid].reparent(footer)
+	var actions := add_row(footer)
+	actions.alignment = BoxContainer.ALIGNMENT_END
+	for uid in ["summary:menu", "summary:retry"]:
+		var button: Button = _buttons[uid]
+		button.reparent(actions, false)
+		button.custom_minimum_size = Vector2(140, 44)
+		button.size_flags_horizontal = Control.SIZE_SHRINK_END
+		UiStyle.button_skin(button, "primary" if uid == "summary:retry" else "secondary", true)
 	for label in body.find_children("*", "Label", true, false):
 		if label.text.contains("完成战斗"):
 			label.text = label.text.replace("完成战斗", "已结算战斗")
