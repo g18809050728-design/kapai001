@@ -109,7 +109,10 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 		journey.name = "TurnDdlValue"
 		journey.text = ("R%s · DDL%s" if page.size.x < 700 else "第 %s 回合    DDL %s") % [page.view.get("round_index", 0), page.view.get("ddl", 0)]
 		journey.add_theme_font_override("font", UiStyle.touch_reading_font())
-		journey.add_theme_font_size_override("font_size", roundi((14 if page.size.x < 700 else 17) * minf(UiStyle.text_scale, 1.25)))
+		var pixels := roundi(17 * minf(UiStyle.text_scale, 1.25))
+		journey.add_theme_font_size_override("font_size", pixels)
+		var text_width := UiStyle.touch_reading_font().get_string_size(journey.text, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x
+		journey.custom_minimum_size.x = maxf(134, ceilf(text_width) + 4)
 		var urgent := int(page.view.get("ddl", 0)) <= 3
 		journey.add_theme_color_override("font_color", Color("ffb59f") if urgent else Color("fff1cf"))
 	elif UiStyle.narrow_touch(page.size) and bool(options.get("show_map", true)):

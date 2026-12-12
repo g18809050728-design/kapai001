@@ -10,8 +10,9 @@ var hand_height: float
 var field_bottom: float
 var field_top: float
 var reading_height: float
-var compact_meters: bool
 var tray_header: float
+var hand_slots: int
+var hand_header := false
 
 
 func build(screen: BattleScreen) -> void:
@@ -24,15 +25,21 @@ func build(screen: BattleScreen) -> void:
 	minimum_text = 14
 	status_edge = 44.0
 	touch_height = ACTION
-	compact_meters = stage.size.y < 365
 	reading_height = maxf(24, ceilf(20 * minf(UiStyle.text_scale, 1.3) + 4))
 	hand_height = clampf(floorf(stage.size.y * .33), 104, 156)
-	var notice_pixels := roundi(13 * minf(UiStyle.text_scale, 1.3))
-	tray_header = maxf(18, ceilf(UiStyle.touch_reading_font().get_height(notice_pixels)))
+	var count := page._array(page.view.get("hand")).size()
+	var available := _pile_left() - INSET - FOCUS_WIDTH - 4 * GAP
+	hand_slots = clampi(floori((available + GAP) / (73 + GAP)), 1, 7)
+	var notice_pixels := maxi(14, roundi(13 * minf(UiStyle.text_scale, 1.3)))
+	tray_header = ceilf(UiStyle.touch_reading_font().get_height(notice_pixels)) + 2
 	hand_top = stage.size.y - hand_height - GAP
 	page._hand_top = hand_top
-	field_bottom = hand_top - tray_header - 3
-	field_top = top + 4
+	field_top = top + 2
+	field_bottom = hand_top - 5
+	# The hand counter only needs a row when cards extend beyond the viewport.
+	hand_header = count > hand_slots and field_bottom - field_top >= tray_header + 122
+	if hand_header:
+		field_bottom -= tray_header
 	_background()
 	_header()
 	_player()
@@ -63,7 +70,7 @@ func _background() -> void:
 	art.modulate = Color("aab8c1")
 	page.add_child(art)
 	page.move_child(art, 0)
-	art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page.fit_backdrop(art)
 	var shade := TextureRect.new()
 	shade.texture = UiStyle.gradient(Color(0, 0, 0, 0), Color("101b24", .64))
 	shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -98,7 +105,10 @@ func _player() -> void:
 	var side := _player_width()
 	var support := _support_width(side) if not page._array(page.view.get("units")).is_empty() else 0.0
 	var foot := field_bottom - reading_height
-	var bounds := Rect2(INSET + support + 4, field_top + 2, side - support - 8, maxf(44, foot - field_top - 2))
+	var actor_top := field_top + 2
+	if not hand_header:
+		actor_top += tray_header
+	var bounds := Rect2(INSET + support + 4, actor_top, side - support - 8, maxf(44, foot - actor_top))
 	_actor(bounds, id, str(page.view.get("character_id", "P01")), "player")
 	var status_count := BattleStatusSlot.entries(page.view, id, true).size()
 	var status_width := _status_width(status_count, side)
@@ -107,6 +117,7 @@ func _player() -> void:
 	var caption := "精力 %s   放松 %s" if vital_bounds.size.x >= 145 else "♥ %s  ◇ %s"
 	var stats := caption % [player.get("vitality", 0), player.get("relax", 0)]
 	var vital := _hud_text(stage, vital_bounds, stats, 16, Color("fff0d8"))
+	_fit_meter_text(vital, vital_bounds.size.x - 4)
 	vital.name = "PlayerVitalityValue"
 	if status_width > 0:
 		_status_bar(id, Rect2(INSET + side - status_width, foot + reading_height - status_edge, status_width, status_edge), true)
@@ -116,7 +127,8 @@ func _player() -> void:
 
 
 func _player_width() -> float:
-	return clampf(floorf(stage.size.x * .27), 142, 260)
+	var share := .24 if stage.size.y < 320 else .27
+	return clampf(floorf(stage.size.x * share), 142, 260)
 
 
 func _support_width(area: float) -> float:
@@ -133,7 +145,7 @@ func _tasks() -> void:
 	var tasks := page._array(page.view.get("tasks"))
 	var left := _player_width() + 2 * INSET + 14
 	var width := stage.size.x - left - INSET
-	var height := maxf(96, field_bottom - field_top)
+	var height := field_bottom - field_top
 	var lane := ScrollContainer.new()
 	lane.name = "TouchBattleTasks"
 	lane.position = Vector2(left, field_top)
@@ -147,9 +159,11 @@ func _tasks() -> void:
 	var row := HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 10)
+	var gap := 10
+	row.add_theme_constant_override("separation", gap)
 	lane.add_child(row)
-	var slot_width := clampf(floorf((width - (tasks.size() - 1) * 10) / maxi(1, tasks.size())), 174, 332 if tasks.size() == 1 else 260)
+	var visible_slots := clampi(floori((width + gap) / (158 + gap)), 1, maxi(1, tasks.size()))
+	var slot_width := minf(floorf((width + gap) / visible_slots) - gap, 332 if tasks.size() == 1 else 260)
 	for value in tasks:
 		var task: Dictionary = value
 		var slot := Control.new()
@@ -168,7 +182,7 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	var previous_stage := stage
 	stage = slot
 	var entries := BattleStatusSlot.entries(page.view, id, false)
-	var inline_meter := compact_meters or width >= 216
+	var inline_meter := height < 134 or width >= 232
 	var status_width := _status_width(entries.size(), width) if not inline_meter else 0.0
 	var stats_width := width - status_width - (5 if status_width > 0 else 0)
 	var stats_height := reading_height + 6 if inline_meter else reading_height * 2 - 2
@@ -180,7 +194,7 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	var two_lines := intent.contains("
 ")
 	var intent_height := 43.0 if two_lines else 35.0
-	var art_top := 44.0
+	var art_top := intent_height + 2 if height < 134 else 44.0
 	var art_bounds := Rect2(6, art_top, width - 12, maxf(30, numbers_top - art_top))
 	var actor := _actor(art_bounds, id, str(task.definition_id), "task", int(task.get("phase_index", 1)))
 	var target_bounds := Rect2(0, status_edge, width, maxf(status_edge, numbers_top - status_edge))
@@ -206,19 +220,21 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	var maximum := maxi(1, int(task.work_max))
 	var meter_width := stats_width - 12
 	var fill := _bar(slot, Rect2(6, stats_bounds.end.y - 5, meter_width, 3), float(current) / maximum, Color("ed7978"))
-	var caption := "%s/%s · 盾%s"
+	var caption := "%s/%s  盾%s" if inline_meter else "%s/%s · 盾%s"
 	var value_rect := Rect2(0, numbers_top + reading_height - 3, stats_width, reading_height - 3)
 	var name_rect := Rect2(6, numbers_top + 1, stats_width - 12, reading_height - 1)
 	if inline_meter:
-		var count_width := floorf(stats_width * .51)
+		var count_width := maxf(90, floorf(stats_width * .55))
 		name_rect.size.x = stats_width - count_width - 8
 		value_rect = Rect2(stats_width - count_width, numbers_top, count_width - 3, reading_height)
 	var work := _hud_text(slot, value_rect, caption % [current, maximum, task.shield], 15, Color("ffd6b3"))
+	_fit_meter_text(work, value_rect.size.x)
 	work.name = "TaskWorkValue_" + id.validate_node_name()
 	page._task_meters[id] = {"fill": fill, "label": work, "width": meter_width, "maximum": maximum, "caption": caption}
 	var title := _hud_text(slot, name_rect, task_name, 15)
 	title.name = "TaskTitle_" + id.validate_node_name()
 	TaskHealthPhases.annotate(title, task)
+	_fit_meter_text(title, name_rect.size.x)
 	if not entries.is_empty():
 		if inline_meter:
 			_status_bar(id, Rect2(width - status_edge, numbers_top - status_edge, status_edge, status_edge), false)
@@ -227,14 +243,22 @@ func _touch_task(slot: Control, task: Dictionary) -> void:
 	stage = previous_stage
 
 
+func _fit_meter_text(label: Label, available: float) -> void:
+	var pixels := label.get_theme_font_size("font_size")
+	var font := label.get_theme_font("font")
+	while pixels > 13 and font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x > available:
+		pixels -= 1
+	label.add_theme_font_size_override("font_size", pixels)
+
+
 func _units() -> void:
 	var units := page._array(page.view.get("units"))
 	if units.is_empty():
 		return
 	var width := _support_width(_player_width())
 	var bar := ScrollContainer.new()
-	bar.position = Vector2(INSET, field_top + 2)
-	bar.size = Vector2(width, field_bottom - field_top - reading_height - 4)
+	bar.position = Vector2(INSET, field_top + 2 + (0 if hand_header else tray_header))
+	bar.size = Vector2(width, field_bottom - bar.position.y - reading_height - 2)
 	bar.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	bar.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	stage.add_child(bar)
@@ -267,28 +291,34 @@ func _units() -> void:
 
 
 func _touch_hand() -> void:
-	var y := hand_top - tray_header - 1
+	var y := field_bottom + 3
 	_rect(stage, Rect2(0, y, stage.size.x, stage.size.y - y), Color("111f29"))
 	_rect(stage, Rect2(0, y, stage.size.x, 1), Color("aa956f"))
 	var left := INSET + FOCUS_WIDTH + 2 * GAP
 	var available := _pile_left() - left - 2 * GAP
 	var cards := page._array(page.view.get("hand"))
-	var slots := clampi(floori((available + GAP) / (73 + GAP)), 1, 7)
+	var slots := mini(hand_slots, maxi(1, cards.size()))
 	var card_width := minf(floorf((available + GAP) / slots) - GAP, floorf((hand_height - 2) * .74))
 	var stride := roundi(card_width + GAP)
 	var tray_width := slots * stride - GAP
-	var notice_left := left + minf(140, tray_width * .36)
-	var notice_bounds := Rect2(notice_left, y + 1, stage.size.x - notice_left - INSET, tray_header)
-	page._feedback_label = _hud_text(stage, notice_bounds, page._visible_feedback(), 13, Color("edcf95"), HORIZONTAL_ALIGNMENT_RIGHT)
+	var notice_bounds := Rect2(INSET, field_top, _player_width(), tray_header)
+	if hand_header:
+		notice_bounds = Rect2(left + 110, y, stage.size.x - left - 110 - INSET, tray_header)
+	page._feedback_label = _hud_text(stage, notice_bounds, page._visible_feedback(), 13, Color("edcf95"))
+	var backdrop := UiStyle.surface(Color("111f29", .90), Color.TRANSPARENT, 4)
+	backdrop.set_content_margin_all(0)
+	backdrop.shadow_size = 0
+	page._feedback_label.add_theme_stylebox_override("normal", backdrop)
 	page._feedback_label.name = "BattleEventNotice"
-	page._feedback_label.visible = not page._feedback_label.text.is_empty()
-	var counter := _hud_text(stage, Rect2(left, y + 1, notice_left - left, tray_header), "", 13, SOFT, HORIZONTAL_ALIGNMENT_LEFT)
+	page._update_feedback_label()
+	var count_bounds := Rect2(left, y, 110, tray_header) if hand_header else Rect2(INSET, hand_top + 56, FOCUS_WIDTH, tray_header)
+	var counter := _hud_text(stage, count_bounds, "", 13, SOFT)
 	counter.name = "TouchHandCount"
 	counter.visible = cards.size() > slots
 
 	var scroll := ScrollContainer.new()
 	scroll.name = "TouchHand"
-	scroll.position = Vector2(left, hand_top)
+	scroll.position = Vector2(left + floorf((available - tray_width) * .5), hand_top)
 	scroll.size = Vector2(tray_width, hand_height)
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
@@ -316,7 +346,10 @@ func _touch_hand() -> void:
 		scroll.set_deferred("scroll_horizontal", roundi(float(scroll.scroll_horizontal) / stride) * stride))
 	var update_count := func(value: float):
 		var first := clampi(floori(value / stride + .01), 0, maxi(0, cards.size() - slots))
-		counter.text = "%d–%d / %d" % [first + 1, mini(first + slots, cards.size()), cards.size()]
+		if hand_header:
+			counter.text = "%d–%d / %d" % [first + 1, mini(first + slots, cards.size()), cards.size()]
+		else:
+			counter.text = "%d/%d" % [first + 1, cards.size()]
 	scroll.get_h_scroll_bar().value_changed.connect(update_count)
 	update_count.call(0.0)
 	scroll.set_deferred("scroll_horizontal", roundi(float(page._touch_hand_x) / stride) * stride)
@@ -346,10 +379,16 @@ func _controls() -> void:
 	var turn_y := stage.size.y - ACTION - GAP
 	var turn := page.add_end_turn(stage, Rect2(x, turn_y, PILES_WIDTH, ACTION))
 	turn.add_theme_font_size_override("font_size", roundi(18 * minf(UiStyle.text_scale, 1.25)))
-	if not page._selected_card_id.is_empty() or not page._selected_unit_id.is_empty():
-		var cancel := _button(Rect2(INSET, stage.size.y - status_edge - GAP, FOCUS_WIDTH, status_edge), "battle:cancel", "取消", {}, page._cancel_selection)
-		cancel.accessibility_name = "取消选择"
-		UiStyle.button_skin(cancel, "quiet", true)
+	# Selection changes in place, so the cancel target must already exist.
+	var cancel := _button(Rect2(INSET, stage.size.y - status_edge - GAP, FOCUS_WIDTH, status_edge), "battle:cancel", "取消", {}, page._cancel_selection)
+	cancel.accessibility_name = "取消选择"
+	UiStyle.button_skin(cancel, "quiet", true)
+	cancel.visible = not page._selected_card_id.is_empty() or not page._selected_unit_id.is_empty()
+	cancel.disabled = not cancel.visible
+	if not hand_header and page._array(page.view.get("hand")).size() > hand_slots:
+		var counter := stage.get_node("TouchHandCount") as Label
+		counter.visible = not cancel.visible
+		cancel.visibility_changed.connect(func(): counter.visible = not cancel.visible)
 	_touch_retention()
 
 
@@ -381,7 +420,7 @@ func _hover_window() -> void:
 	var cover := ColorRect.new()
 	cover.name = "TouchCardDetailShade"
 	cover.color = Color(.02, .04, .06, .66)
-	cover.size = stage.size
+	page.fit_backdrop(cover)
 	cover.z_index = 340
 	cover.hide()
 	stage.add_child(cover)
@@ -389,8 +428,11 @@ func _hover_window() -> void:
 	var close := Button.new()
 	close.name = "TouchCardDetailClose"
 	close.text = "关闭"
-	close.custom_minimum_size = Vector2(ACTION, ACTION)
-	UiStyle.button_skin(close, "quiet", true)
+	close.custom_minimum_size = Vector2(72, 44)
+	UiPage.CardIntroduction.style_action(close)
+	close.size = close.custom_minimum_size
+	page._glossary_toggle.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	page._hover_panel.add_theme_stylebox_override("panel", UiPage.CardIntroduction.panel_style(true))
 	close.pressed.connect(page.close_card_preview)
 	close.hide()
 	page._hover_panel.add_child(close)

@@ -46,6 +46,7 @@ var _setup_defaults: Dictionary = {}
 var _setup_seed_revision := 0
 var _active_seed := ""
 var _frame_margin: MarginContainer
+var _web_safe_area := Vector4.ZERO
 var _frame_column: VBoxContainer
 var _frame_panel: PanelContainer
 var _restart_confirmation := false
@@ -95,6 +96,17 @@ func _ready() -> void:
 	_apply_presentation()
 	_build_frame()
 	refresh()
+
+
+## CSS pixels already match the logical viewport after content_scale_factor.
+func set_web_safe_area(insets: Array) -> void:
+	_web_safe_area = Vector4(insets[0], insets[1], insets[2], insets[3])
+	_frame_margin.offset_left = _web_safe_area.x
+	_frame_margin.offset_top = _web_safe_area.y
+	_frame_margin.offset_right = -_web_safe_area.z
+	_frame_margin.offset_bottom = -_web_safe_area.w
+	if is_instance_valid(page):
+		page.web_safe_area = _web_safe_area
 
 
 func _build_frame() -> void:
@@ -329,6 +341,7 @@ func refresh() -> void:
 			page = UiExperiencePage.new()
 			page.screen = screen
 		page.audio = audio
+		page.web_safe_area = _web_safe_area
 		_host.add_child(page)
 		page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		page.action_requested.connect(submit_action)

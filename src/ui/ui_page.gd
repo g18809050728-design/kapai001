@@ -30,6 +30,23 @@ var _preview_focus: Control
 var _preview_focus_modes: Dictionary = {}
 var _restoring_preview_focus := false
 var _reference: UiReferenceOverlay
+var web_safe_area := Vector4.ZERO:
+	set(value):
+		web_safe_area = value
+		for child in get_children():
+			if child.has_meta("viewport_backdrop"):
+				fit_backdrop(child)
+
+
+## Only decorative layers extend past the safe content rectangle.
+func fit_backdrop(layer: Control) -> void:
+	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if UiStyle.web_touch:
+		layer.set_meta("viewport_backdrop", true)
+		layer.offset_left = -web_safe_area.x
+		layer.offset_top = -web_safe_area.y
+		layer.offset_right = web_safe_area.z
+		layer.offset_bottom = web_safe_area.w
 
 
 func render(data: Dictionary) -> void:
@@ -255,7 +272,7 @@ func _show_card_preview(pinned: bool) -> void:
 	_card_preview.name = "CardDetails"
 	_card_preview.z_index = 400
 	_card_preview.modulate.a = 0.0
-	var compact := UiStyle.web_touch and size.y < 420
+	var compact := UiStyle.web_touch and size.y <= 540
 	_card_preview.add_theme_stylebox_override("panel", CardIntroduction.panel_style(compact))
 	var width := minf(400 * minf(UiStyle.text_scale, 1.2), size.x - 28)
 	var content := Rect2(_scroll.position, _scroll.size) if is_instance_valid(_scroll) else Rect2(Vector2.ZERO, size)
@@ -283,8 +300,10 @@ func _show_card_preview(pinned: bool) -> void:
 			close_card_preview()
 		else:
 			_show_card_preview(true))
-	UiStyle.compact_button(pin, 14, 100, 44)
+	UiStyle.compact_button(pin, 14, 72 if compact else 100, 44)
 	CardIntroduction.style_action(pin)
+	if compact:
+		pin.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_place_card_preview(weakref(_card_preview), 0, pinned)
 	_place_card_preview.call_deferred(weakref(_card_preview), 3, pinned, true)
 	if pinned:
@@ -302,7 +321,7 @@ func _pin_card_preview() -> void:
 		_preview_shade.name = "CardDetailsBackdrop"
 		_preview_shade.color = Color(0.025, 0.05, 0.07, .78)
 		_preview_shade.z_index = 399
-		_preview_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		fit_backdrop(_preview_shade)
 		add_child(_preview_shade)
 		# GUI hit testing follows tree order, independently of visual z_index.
 		# Keep the backdrop behind the existing reading surface for real touches.
@@ -362,8 +381,10 @@ func _place_card_preview(panel_ref: WeakRef, frames_left: int = 3, explicit: boo
 			width = minf(width, space.size.x)
 			x = space.position.x
 	else:
+		var reading_size := CardIntroduction.touch_size(size)
+		width = reading_size.x
+		height = reading_size.y
 		x = (size.x - width) * .5
-		height = minf(560 * minf(UiStyle.text_scale, 1.2), size.y - 24)
 
 	var introduction := panel.get_node("CardIntroduction")
 	var skin := panel.get_theme_stylebox("panel")
@@ -371,7 +392,7 @@ func _place_card_preview(panel_ref: WeakRef, frames_left: int = 3, explicit: boo
 	height = minf(height, maxf(natural, 260 * minf(UiStyle.text_scale, 1.2)))
 	panel.size = Vector2(width, height)
 	var y := (size.y - height) * .5 if UiStyle.web_touch else clampf(content.position.y + 4, 12, maxf(12, size.y - height - 12))
-	panel.position = Vector2(clampf(x, 12, maxf(12, size.x - width - 12)), y)
+	panel.position = Vector2(x if UiStyle.web_touch else clampf(x, 12, maxf(12, size.x - width - 12)), y)
 	if settle_new:
 		panel.modulate.a = 1.0
 		if UiStyle.web_touch and _preview_pinned:

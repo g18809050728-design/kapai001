@@ -34,7 +34,11 @@ fullscreen.type = 'button';
 fullscreen.id = 'game-fullscreen';
 const controls = document.createElement('div');
 controls.id = 'game-controls';
-controls.append(fullscreen);
+const windowed = document.createElement('button');
+windowed.type = 'button';
+windowed.textContent = '窗口游玩';
+windowed.hidden = true;
+controls.append(fullscreen, windowed);
 frame.append(controls);
 
 const rotate = document.createElement('section');
@@ -72,6 +76,7 @@ window.kapaiMobile = mobile;
 const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const root = document.documentElement;
+root.classList.toggle('game-touch', mobile);
 const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 const supportsFullscreen = () => Boolean(
   (document.fullscreenEnabled && root.requestFullscreen) ||
@@ -79,6 +84,15 @@ const supportsFullscreen = () => Boolean(
 );
 
 let hasLandscapeSize = false;
+let safeAreaChanged;
+let lastInsets = '';
+
+// Keep the original padded frame until the engine can protect its own controls.
+window.kapaiWatchSafeArea = callback => {
+  safeAreaChanged = callback;
+  workspace.classList.add('game-bleed');
+  resize();
+};
 
 function resize() {
   const portrait = mobile && innerHeight > innerWidth;
@@ -96,10 +110,32 @@ function resize() {
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
   hasLandscapeSize = true;
+  if (!portrait && safeAreaChanged) {
+    const style = getComputedStyle(workspace);
+    const insets = [style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom]
+      .map(value => Math.ceil(parseFloat(value) || 0));
+    if (lastInsets !== insets.join(',')) {
+      lastInsets = insets.join(',');
+      safeAreaChanged(...insets);
+    }
+  }
   if (wasPortrait && !portrait && !canvas.inert) canvas.focus({ preventScroll: true });
 }
 
 let showFullscreenEntry = true;
+let restoreFullscreen = false;
+let requestingFullscreen = false;
+let hadGameFullscreen = false;
+let noticeTimer;
+
+// Browser/OS exits cannot be cancelled. Keep recovery available even inside a
+// run, where the main menu's normal fullscreen entry has been hidden.
+windowed.addEventListener('click', () => {
+  restoreFullscreen = false;
+  notice.hidden = true;
+  updateFullscreenControls();
+  if (!canvas.inert) canvas.focus({ preventScroll: true });
+});
 window.kapaiShowFullscreenEntry = visible => {
   showFullscreenEntry = visible;
   updateFullscreenControls();
@@ -107,26 +143,37 @@ window.kapaiShowFullscreenEntry = visible => {
 
 function updateFullscreenControls() {
   const active = Boolean(fullscreenElement());
-  fullscreen.textContent = '全屏';
-  fullscreen.setAttribute('aria-label', '进入全屏');
+  fullscreen.textContent = restoreFullscreen ? '恢复全屏' : '全屏';
+  fullscreen.setAttribute('aria-label', restoreFullscreen ? '恢复全屏' : '进入全屏');
+  windowed.hidden = !restoreFullscreen;
+  controls.classList.toggle('recovering', restoreFullscreen);
   const installed = standalone.matches || navigator.standalone === true;
-  controls.hidden = !mobile || !showFullscreenEntry || active || installed;
+  controls.hidden = !mobile || (!showFullscreenEntry && !restoreFullscreen) || active || installed;
 }
 
 function fullscreenChanged() {
+  if (mobile && fullscreenElement() === root) {
+    hadGameFullscreen = true;
+    restoreFullscreen = false;
+  } else if (hadGameFullscreen && !fullscreenElement()) {
+    hadGameFullscreen = false;
+    restoreFullscreen = true;
+  }
   updateFullscreenControls();
   notice.hidden = true;
   resize();
 }
 
 async function enterFullscreen() {
-  if (!mobile || fullscreenElement()) return;
+  if (!mobile || fullscreenElement() || requestingFullscreen) return;
+  requestingFullscreen = true;
+  clearTimeout(noticeTimer);
   notice.hidden = true;
   try {
     if (!supportsFullscreen()) throw new Error('Fullscreen is unavailable');
     if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' });
     else await root.webkitRequestFullscreen();
-    if (screen.orientation?.lock) {
+    if (fullscreenElement() && screen.orientation?.lock) {
       try { await screen.orientation.lock('landscape'); } catch { /* Rotation can be controlled by the device. */ }
     }
     if (rotate.hidden) canvas.focus({ preventScroll: true });
@@ -135,6 +182,9 @@ async function enterFullscreen() {
       ? '从 Safari 的共享菜单选择“添加到主屏幕”，再从图标打开，可使用独立游戏窗口。'
       : '此浏览器未能进入全屏，仍可在当前窗口游玩。';
     notice.hidden = false;
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 5000);
+  } finally {
+    requestingFullscreen = false;
   }
 }
 
@@ -266,7 +316,15 @@ fullscreen.addEventListener('click', enterFullscreen);
 document.addEventListener('fullscreenchange', fullscreenChanged);
 document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 standalone.addEventListener('change', fullscreenChanged);
-new ResizeObserver(resize).observe(frame);
+window.addEventListener('pageshow', fullscreenChanged);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) fullscreenChanged();
+});
+const viewportObserver = new ResizeObserver(resize);
+viewportObserver.observe(frame);
+// Safe padding can change even when the fullscreen canvas dimensions stay fixed.
+viewportObserver.observe(workspace);
+window.addEventListener('orientationchange', () => requestAnimationFrame(resize));
 installFullscreenGesture();
 installKeyboardBar();
 fullscreenChanged();

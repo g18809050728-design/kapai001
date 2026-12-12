@@ -455,7 +455,20 @@ func _rebuild_for_size() -> void:
 			_finish_event_presentation()
 			return
 		_presentation.finish()
-		_render_battle()
+		# Browser chrome and fullscreen change the available height mid-read.
+		if UiStyle.web_touch and not _pinned_card_detail.is_empty():
+			var reading := _pinned_card_detail
+			var glossary := _glossary_open
+			var effect_offset := _hover_scroll.scroll_vertical
+			var glossary_offset := _glossary_scroll.scroll_vertical
+			_render_battle()
+			_pin_card_detail(reading)
+			if glossary:
+				_toggle_glossary()
+			_hover_scroll.set_deferred("scroll_vertical", effect_offset)
+			_glossary_scroll.set_deferred("scroll_vertical", glossary_offset)
+		else:
+			_render_battle()
 
 
 func _input(event: InputEvent) -> void:
@@ -835,9 +848,15 @@ func _update_hover_window() -> void:
 		_hover_title.autowrap_mode = TextServer.AUTOWRAP_OFF
 		_hover_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hover_meta.text = str(target.get("meta", ""))
+	if UiStyle.web_touch and card_detail and target.has("target_label"):
+		_hover_meta.text += "   ·   目标  " + str(target.target_label)
 	var factor := UiStyle.text_scale
 	var width := minf((380.0 if card_detail else 360.0) * minf(factor, 1.2), _stage.size.x - 24)
 	var height := minf(500.0 * factor, _stage.size.y - (32 if UiStyle.web_touch else 100)) if card_detail else 168.0 * factor
+	if card_detail and UiStyle.web_touch:
+		var reading_size := CardIntroduction.touch_size(_stage.size)
+		width = reading_size.x
+		height = minf(reading_size.y, float(target.get("reading_height", reading_size.y)))
 	if _compact_layout and not card_detail and is_instance_valid(header):
 		# Large text still needs a summary above the protected hand/action zones.
 		# Full content remains in I details, with the existing scrolling behavior.
@@ -851,7 +870,7 @@ func _update_hover_window() -> void:
 	_hover_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if card_detail else ScrollContainer.SCROLL_MODE_DISABLED
 	if card_detail and UiStyle.web_touch:
 		_hover_panel.position = (_stage.size - _hover_panel.size) * .5
-		_touch_detail_close.position = Vector2(width - 62, 8)
+		_touch_detail_close.position = Vector2(width - 84, 8)
 		_touch_detail_close.show()
 	elif card_detail:
 		_place_card_detail(target)
@@ -936,18 +955,34 @@ func _layout_hover_sections(width: float, height: float, factor: float, card_det
 	var toggle_top := content_top
 	var body_bottom := hint_top - 8.0 * factor
 	var has_glossary := card_detail and not _glossary_plain.strip_edges().is_empty()
+	var touch_card := UiStyle.web_touch and card_detail
+	var tab_width := (content_width - 8) * .5
+	var tab_left := content_left
+	if touch_card:
+		content_left = 16
+		content_width = width - content_left * 2
+		toggle_height = 44
+		toggle_top = 8
+		tab_width = roundf(96 * minf(factor, 1.2))
+		tab_left = width - 96 - (tab_width * 2 + 8 if has_glossary else 0.0)
+		_hover_title.position = Vector2(content_left, toggle_top)
+		_hover_title.size = Vector2(tab_left - content_left - 6, toggle_height)
+		_hover_meta.position = Vector2(content_left, 55)
+		_hover_meta.size = Vector2(content_width, ceilf(24 * factor))
+		content_top = _hover_meta.get_rect().end.y + 8
+		body_bottom = height - 12
 	if has_glossary:
 		_glossary_toggle.visible = true
 		_effect_tab.visible = true
-		var tab_width := (content_width - 8) * .5
-		_effect_tab.position = Vector2(content_left, toggle_top)
+		_effect_tab.position = Vector2(tab_left, toggle_top)
 		_effect_tab.size = Vector2(tab_width, toggle_height)
-		_glossary_toggle.position = Vector2(content_left + tab_width + 8, toggle_top)
+		_glossary_toggle.position = Vector2(tab_left + tab_width + 8, toggle_top)
 		_glossary_toggle.size = Vector2(tab_width, toggle_height)
 		_glossary_toggle.text = "名词解释"
 		CardIntroduction.style_reading_tab(_glossary_toggle, _glossary_open)
 		CardIntroduction.style_reading_tab(_effect_tab, not _glossary_open)
-		content_top = toggle_top + toggle_height + 8
+		if not touch_card:
+			content_top = toggle_top + toggle_height + 8
 		_glossary_box.visible = _glossary_open
 		_glossary_box.position = Vector2(content_left, content_top)
 		_glossary_box.size = Vector2(content_width, maxf(40, body_bottom - content_top))
@@ -1134,6 +1169,7 @@ func _offer_card_hover_target(card: UiOfferCard) -> Dictionary:
 	return {
 		"uid": str(card.get_meta("uid", "")), "card_detail": true,
 		"title": UiStyle.label(card.definition_id),
+		"target_label": CardIntroduction.target_label(detail),
 		"meta": "%s · 专注 %s" % [UiStyle.label(str(detail.get("type", ""))), detail.get("cost", 0)],
 		"body": UiContentText.card_summary(detail),
 		"detail": CardIntroduction.body_text(detail, UiContentText.describe_battle_card(detail)),
@@ -1197,6 +1233,7 @@ func _card_hover_target(card: BattleCard) -> Dictionary:
 		"uid": "card:" + str(data.get("card_id", "")),
 		"card_detail": true,
 		"title": UiStyle.label(definition_id),
+		"target_label": CardIntroduction.target_label(detail_data),
 		"meta": meta,
 		"body": effect_text if reason.is_empty() else "无法打出：" + reason,
 		"summary": summary,
@@ -1243,7 +1280,23 @@ func _pin_card_detail(target: Dictionary) -> void:
 		_touch_detail_cover.show()
 	_update_hover_window()
 	if UiStyle.web_touch:
+		# Measure both pages once. Tabs stay put and short cards leave more of the field visible.
+		var reading_height := maxf(_touch_text_height(_hover_rich_body), _touch_text_height(_glossary_body))
+		var content_y := _hover_scroll.position.y
+		_pinned_card_detail.reading_height = content_y + maxf(112, reading_height) + 20
+		_update_hover_window()
 		_touch_detail_close.grab_focus()
+
+
+func _touch_text_height(label: RichTextLabel) -> float:
+	var copy := label.get_parsed_text()
+	if copy.is_empty():
+		return 0
+	var paragraph := TextParagraph.new()
+	paragraph.add_string(copy, UiStyle.touch_reading_font(), label.get_theme_font_size("normal_font_size"))
+	paragraph.width = _hover_scroll.size.x - 16
+	paragraph.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+	return ceilf(paragraph.get_size().y + paragraph.get_line_count() * label.get_theme_constant("line_separation"))
 
 
 func _card_preview_text(detail: Dictionary) -> String:
@@ -2195,7 +2248,7 @@ func _visible_feedback() -> String:
 func _update_feedback_label() -> void:
 	if is_instance_valid(_feedback_label):
 		_feedback_label.text = _visible_feedback()
-		_feedback_label.visible = not _feedback_label.text.is_empty()
+		_feedback_label.visible = not _feedback_label.text.is_empty() and not (UiStyle.web_touch and _feedback_label.text == "事件 · 当前战斗")
 
 
 func _task_event_notice(event: Dictionary) -> String:

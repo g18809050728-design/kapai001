@@ -52,6 +52,11 @@ func _draw() -> void:
 		ink.a = .40
 	elif map_status == "后续":
 		ink.a = .82
+	if UiStyle.web_touch and (available or button_pressed):
+		draw_circle(center, 22, Color("ffedb9", .9), true, -1, true)
+		if button_pressed:
+			ink = Color("832e24")
+			draw_arc(center, 20, 0, TAU, 48, Color("b46339"), 1.0, true)
 	if current or button_pressed or is_hovered():
 		var ring := PackedVector2Array()
 		for index in 65:

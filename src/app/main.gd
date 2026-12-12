@@ -2,6 +2,7 @@ extends Node
 
 var _session: GameSession
 var _shell: GameShell
+var _safe_area_callback: JavaScriptObject
 
 
 func _ready() -> void:
@@ -26,6 +27,9 @@ func _ready() -> void:
 		_shell.web_account_state = "checking"
 		_shell.web_team_tools_available = false
 	add_child(_shell)
+	if UiStyle.web_touch and OS.has_feature("web") and JavaScriptBridge.eval("typeof window.kapaiWatchSafeArea === 'function'"):
+		_safe_area_callback = JavaScriptBridge.create_callback(_shell.set_web_safe_area)
+		JavaScriptBridge.get_interface("window").kapaiWatchSafeArea(_safe_area_callback)
 	if OS.has_feature("web") and not relic_pilot:
 		var accounts := preload("res://src/app/web_accounts.gd").new()
 		accounts.session = _session

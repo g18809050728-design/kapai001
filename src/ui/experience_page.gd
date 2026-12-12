@@ -1,6 +1,7 @@
 class_name UiExperiencePage
 extends UiFlowPage
 
+const MobileRooms = preload("res://src/ui/mobile_room_layout.gd")
 const MapForecast = preload("res://src/run/route_forecast.gd")
 const RouteCanvas = preload("res://src/ui/route_canvas.gd")
 
@@ -23,6 +24,7 @@ var _map_selection_hint: Label
 var _room_figure: BattleActorView
 var character_motion_enabled := true
 var _room_expanded := false
+var _target_scroll := 0
 var _room_illustration: CampusRoomIllustration
 var _full_map: UiRouteOverlay
 var _toolbar: UiRunToolbar
@@ -75,6 +77,8 @@ func render(data: Dictionary) -> void:
 		_choices.clear()
 	set_meta("view_scope", scope)
 	super.render(data)
+	if MobileRooms.applies(self):
+		MobileRooms.prepare(self)
 	var scene := RoomSceneView.new()
 	scene.room = screen
 	if screen == "event":
@@ -84,13 +88,13 @@ func render(data: Dictionary) -> void:
 		var subtype := "FAMILIAR" if offer.get("kind") == "familiar" else str(_dict(offer.get("node_meta")).get("subtype", ""))
 		if offer.get("kind") in ["service", "familiar"]:
 			scene.story_background = CampusRoomIllustration.background_texture(subtype)
-	scene.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	fit_backdrop(scene)
 	scene.z_index = -1
 	add_child(scene)
 	if screen == "settings":
 		var shade := ColorRect.new()
 		shade.color = Color("101e28", .73)
-		shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		fit_backdrop(shade)
 		shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		shade.z_index = -1
 		add_child(shade)
@@ -200,7 +204,7 @@ func _run_bar(_parent: Node) -> void:
 	add_child(_toolbar)
 	_toolbar.configure(self, {
 		"vitality": view.get("vitality", 0), "max_vitality": view.get("max_vitality", 0), "money": view.get("money", 0),
-		"journey": ("路线 · " if UiStyle.web_touch and screen == "map" else "") + str(view.get("year_title", "校园冒险")),
+		"journey": "第%s学年" % view.get("term", 1) if UiStyle.web_touch and screen == "map" else str(view.get("year_title", "校园冒险")),
 		"relics_uid": "inspect:relics", "relics_count": _array(view.get("relics")).size(), "relics_callback": func(): _open_inspector("relics"),
 		"map_uid": "flow:map", "map_callback": _open_full_map,
 		"show_map": screen != "map", "map_shortcut_uid": "map:overview" if screen == "map" else "flow:map",
@@ -231,6 +235,9 @@ func _layout_regions() -> void:
 	footer.offset_right = -footer.offset_left
 	_scroll.offset_left = 12
 	_scroll.offset_right = -12
+	if MobileRooms.applies(self):
+		MobileRooms.layout(self)
+		return
 	if UiStyle.web_touch and screen == "setup":
 		var stage_width := clampf(size.x * .36, 170, 420)
 		_scroll.offset_top = header.offset_bottom + 2
@@ -333,7 +340,7 @@ func _scene_character(id: String) -> void:
 func _show_room(subtype: String, title: String, event_id: String = "") -> void:
 	_room_illustration = CampusRoomIllustration.new()
 	_room_illustration.configure(subtype, title, event_id)
-	if UiStyle.narrow_touch(size):
+	if UiStyle.narrow_touch(size) and not MobileRooms.applies(self):
 		_room_illustration.custom_minimum_size.y = clampf(size.y * .22, 135, 200)
 		body.add_child(_room_illustration)
 		body.move_child(_room_illustration, 0)
@@ -542,7 +549,14 @@ func _map_preview_node(node: Dictionary, reachable: Array) -> void:
 			child.queue_free()
 	var id := str(node.get("node_id", ""))
 	var forecast := MapForecast.describe(_array(view.get("nodes")),id)
-	add_text(_map_preview_words,"第 %02d 层  /  %s" % [int(node.get("layer",0)), _map_short_name(node)],14 if UiStyle.web_touch else 13,Color("76522c"))
+	var layer := "第 %02d 层  /  %s" % [int(node.get("layer",0)), _map_short_name(node)]
+	var summary: Container = _map_preview_words
+	if UiStyle.web_touch:
+		summary = add_row(_map_preview_words)
+		var heading := _map_preview.find_child("RouteHeading", true, false) as Label
+		heading.text = layer
+	else:
+		add_text(_map_preview_words, layer, 13, Color("76522c"))
 	if not UiStyle.web_touch:
 		var scene_key := str({"normal":"BG_classroom","elite":"BG_classroom","boss":"BG_classroom","rest":"BG_dorm","shop":"BG_shop","event":"BG_campus"}.get(str(node.get("kind","")),"BG_study"))
 		var thumbnail := TextureRect.new()
@@ -552,7 +566,7 @@ func _map_preview_node(node: Dictionary, reachable: Array) -> void:
 		thumbnail.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		thumbnail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_map_preview_words.add_child(thumbnail)
-	var title := add_text(_map_preview_words,_map_node_title(node),22 if UiStyle.web_touch else 18,Color("3d382b"))
+	var title := add_text(summary,_map_node_title(node),22 if UiStyle.web_touch else 18,Color("3d382b"))
 	title.add_theme_font_override("font", UiStyle.title_font())
 	title.name = "PreviewNodeTitle"
 	if not UiStyle.web_touch:
@@ -561,9 +575,15 @@ func _map_preview_node(node: Dictionary, reachable: Array) -> void:
 	title.tooltip_text = title.text
 	var selected := str(_choices.get("map:node","")) == id
 	var status := "✓ 已预选 · 可进入" if selected and reachable.has(id) else ("→ 可进入 · 单击预选" if reachable.has(id) else "○ 仅预览 · 不能进入")
-	var status_label := add_text(_map_preview_words,status,14,Color("763c2b") if reachable.has(id) else Color("665d48"))
+	if UiStyle.web_touch:
+		status = "已选 · 可进入" if selected and reachable.has(id) else ("可进入" if reachable.has(id) else "仅预览")
+	var status_label := add_text(summary,status,14,Color("763c2b") if reachable.has(id) else Color("665d48"))
 	status_label.name = "PreviewNodeStatus"
-	var reading_size := 17 if UiStyle.web_touch else 14
+	if UiStyle.web_touch:
+		status_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		status_label.size_flags_horizontal = Control.SIZE_SHRINK_END
+		status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var reading_size := 16 if UiStyle.web_touch else 14
 	add_text(_map_forecast_words,_campaign_node_hint(node) if not str(node.get("subtype","")).is_empty() else _node_hint(str(node.get("kind",""))),reading_size,Color("47402f"))
 	var text := add_text(_map_forecast_words,str(forecast.text),reading_size,Color("47402f"))
 	text.name = "ForecastFullText"
@@ -603,6 +623,8 @@ func tutorial_anchor(key: String) -> Rect2:
 
 
 func _bottom(text: String) -> HBoxContainer:
+	if MobileRooms.applies(self):
+		return MobileRooms.dock(self, text)
 	add_text(footer, text, 15, UiStyle.MUTED)
 	var row := add_row(footer)
 	row.alignment = BoxContainer.ALIGNMENT_END
@@ -626,7 +648,20 @@ func _choose(key: String, value: String) -> void:
 			_choices.erase(field)
 		if key == "campaign:category":
 			_choices.erase("campaign:deck_mode")
+	if UiStyle.web_touch:
+		if key == "rest:option":
+			_choices.erase("rest:card")
+		elif key == "shop:mode":
+			_choices.erase("shop:card")
+			_choices.erase("shop:stock")
+		elif key == "event:option" and value.is_empty():
+			var option := str(_choices.get(key, ""))
+			for field in _choices.keys():
+				if str(field).begins_with(option + ":"):
+					_choices.erase(field)
 	super._choose(key, value)
+	if UiStyle.web_touch and key in ["rest:option", "shop:mode", "shop:stock", "event:option", "campaign:deck_mode"]:
+		_scroll_position = Vector2i.ZERO
 
 
 func add_panel(parent: Node) -> VBoxContainer:
@@ -719,12 +754,12 @@ func _render_campaign() -> void:
 	_scope(str(offer.get("offer_id", "")))
 	var kind := str(offer.get("kind", ""))
 	var title := str(_dict(offer.get("node_meta")).get("title","校园服务")) if kind == "service" else str({"grand": "学年大奖励", "relic": "学年纪念饰品", "direction": "选择学习方向", "destination": "选择毕业去向", "familiar": "校园熟人"}.get(kind, "学年选择"))
-	var story_room := kind in ["service", "familiar"]
+	var story_room: bool = kind in ["service", "familiar"] or (UiStyle.web_touch and kind == "grand" and _choices.get("campaign:category") == "deck")
 	reset_page("" if story_room else title, "" if story_room else "候选已固定 · 查看和返回不会消耗奖励")
 	_run_bar(header)
 	if kind == "relic" and RelicPilot.expanded(view.get("manifest_id")):
 		_scroll.follow_focus = true
-	if story_room:
+	if kind in ["service", "familiar"] and not (UiStyle.web_touch and not str(_choices.get("campaign:deck_mode", "")).is_empty()):
 		var heading := add_text(body, title, 28, UiStyle.BRASS)
 		heading.name = "EventTitle"
 	var category := str(_choices.get("campaign:category", ""))
@@ -738,7 +773,7 @@ func _render_campaign() -> void:
 				add_text(panel, str(entry[2]), 17)
 				_local_button(panel, "campaign:category:" + str(entry[0]), "查看此类", "campaign:category", str(entry[0]))
 			_local_button(body, "campaign:skip", "放弃奖励 · 获得30金钱", "campaign:category", "skip")
-		else:
+		elif not (UiStyle.web_touch and category == "deck"):
 			var categories := add_row(header)
 			for entry in [["cards", "获得卡牌"], ["deck", "调整牌组"], ["resources", "获得资源"], ["skip", "放弃 · +30金钱"]]:
 				_local_button(categories, "campaign:skip" if entry[0] == "skip" else "campaign:category:" + str(entry[0]), str(entry[1]), "campaign:category", str(entry[0]))
@@ -761,13 +796,14 @@ func _render_campaign() -> void:
 	elif kind == "service":
 		var meta := _dict(offer.get("node_meta"))
 		_room_expanded = not str(_choices.get("campaign:deck_mode", "")).is_empty()
-		_show_room(str(meta.get("subtype", "E")),str(meta.get("title", "校园服务")))
+		if not _room_expanded or not UiStyle.web_touch:
+			_show_room(str(meta.get("subtype", "E")),str(meta.get("title", "校园服务")))
 		if not _room_expanded:
 			var story := add_text(body,CampusRoomIllustration.narrative(str(meta.get("subtype", "E"))),17)
 			story.name = "EventNarrative"
 		if meta.get("subtype", "") in ["L", "LAB", "T"]:
 			if not _room_expanded:
-				add_text(body,"服务费用：%d 金钱%s" % [int(offer.get("service_cost",0))," + 5 精力（至少保留1）" if meta.get("subtype") == "LAB" else ""],16,UiStyle.BRASS)
+				add_text(body,"服务费用：%d 金钱%s" % [int(offer.get("service_cost",0))," + 5 精力（至少保留1）" if meta.get("subtype") == "LAB" else ""],16,UiStyle.BRASS).name = "ServiceCost"
 				if int(offer.get("upgrade_discount",0)) > 0:
 					add_text(body,"二手教材封套：付费升级立减 %d，移除价格不变。" % int(offer.upgrade_discount),15,UiStyle.BRASS)
 			_campaign_deck(offer, meta.get("subtype", "") == "LAB")
@@ -777,8 +813,8 @@ func _render_campaign() -> void:
 				if quote.get("ok", false):
 					var label := str({"heal":"和伙伴休息片刻","money":"参与活动 / 实践","progress":"整理毕设进度"}[option])
 					var action_button := add_button(body,"campaign:"+option,label+"\n"+_quote(offer,option),_campaign_action(offer,option,""))
-					UiStyle.story_choice(action_button)
-		if int(view.get("term", 1)) == 2 and int(meta.get("layer", 0)) >= 7 and not bool(view.get("campaign", {}).get("direction_changed", false)):
+					UiStyle.story_choice(action_button, UiStyle.web_touch)
+		if (not UiStyle.web_touch or not _room_expanded) and int(view.get("term", 1)) == 2 and int(meta.get("layer", 0)) >= 7 and not bool(view.get("campaign", {}).get("direction_changed", false)):
 			add_text(body, "更换一次方向 · 支付30金钱", 18)
 			for id in CampaignService.DIRECTIONS:
 				_local_button(body, "campaign:direction:" + id, _campaign_label(id), "campaign:option", "direction_" + id)
@@ -825,10 +861,15 @@ func _render_campaign() -> void:
 		var story := add_text(body,CampusRoomIllustration.narrative("FAMILIAR"),17)
 		story.name = "EventNarrative"
 		var action_button := add_button(body,"campaign:familiar","和熟人聊一聊\n"+_quote(offer,"money"),_campaign_action(offer,"money",""))
-		UiStyle.story_choice(action_button)
+		UiStyle.story_choice(action_button, UiStyle.web_touch)
 	if kind in ["service","familiar"] and not _room_expanded and str(_choices.get("campaign:option", "")).is_empty():
-		var exit_row := _bottom("行动收益已列明 · 点击行动完成本次活动")
-		if kind == "service" and _dict(offer.get("node_meta")).get("subtype") in ["L","LAB","T"]:
+		var exit_row := _bottom("" if UiStyle.web_touch else "行动收益已列明 · 点击行动完成本次活动")
+		if UiStyle.web_touch:
+			var cost := body.get_node_or_null("ServiceCost")
+			if cost:
+				exit_row.get_child(0).text = cost.text
+				cost.hide()
+		if not UiStyle.web_touch and kind == "service" and _dict(offer.get("node_meta")).get("subtype") in ["L","LAB","T"]:
 			(footer.get_child(0) as Label).text = "选择卡牌，比较前后效果，再确认服务"
 		add_button(exit_row,"campaign:skip","离开这里",_campaign_action(offer,"skip",""))
 		return
@@ -838,6 +879,17 @@ func _render_campaign() -> void:
 		option = category
 	var quote := _preview_quote(offer, option, target, str(_choices.get("campaign:replace", "")))
 	var summary := _quote(offer, option, target, str(_choices.get("campaign:replace", ""))) if not option.is_empty() else "请选择对象或行动"
+	var deck_mode := str(_choices.get("campaign:deck_mode", ""))
+	if UiStyle.web_touch and not deck_mode.is_empty() and (kind == "service" or category == "deck"):
+		if target.is_empty():
+			summary = "选择要升级的卡牌" if deck_mode == "upgrade" else "选择要移除的卡牌"
+		var controls := _bottom(summary)
+		_local_button(controls, "campaign:mode:back", "返回行动", "campaign:deck_mode", "")
+		if not target.is_empty():
+			_change_target(controls, "campaign:target")
+		var apply := add_button(controls, "campaign:confirm", "确认升级" if deck_mode == "upgrade" else "确认移除", _campaign_action(offer, option, target))
+		apply.disabled = target.is_empty() or not quote.get("ok", false)
+		return
 	var row := _bottom(summary)
 	var action := _campaign_action(offer, option, target)
 	if _choices.has("campaign:replace"):
@@ -993,16 +1045,21 @@ func _relic_name(instance_id: String) -> String:
 
 func _campaign_deck(offer: Dictionary, upgrade_only: bool) -> void:
 	var option := str(_choices.get("campaign:deck_mode", ""))
-	var row := add_row(body)
+	if UiStyle.web_touch and not option.is_empty():
+		_target_or_comparison("campaign", option, "campaign:target")
+		return
+	var row: BoxContainer = body if UiStyle.web_touch else add_row(body)
 	var upgrade := _local_button(row, "campaign:mode:upgrade", "升级一张牌", "campaign:deck_mode", "upgrade")
 	if offer.get("kind") == "service":
-		upgrade.text += "\n查看当前牌组，比较升级效果"
-		UiStyle.story_choice(upgrade)
+		if not UiStyle.web_touch:
+			upgrade.text += "\n查看当前牌组，比较升级效果"
+		UiStyle.story_choice(upgrade, UiStyle.web_touch)
 	if not upgrade_only:
 		var remove := _local_button(row, "campaign:mode:remove", "移除一张牌", "campaign:deck_mode", "remove")
 		if offer.get("kind") == "service":
-			remove.text += "\n选择一张实例，整理牌组"
-			UiStyle.story_choice(remove)
+			if not UiStyle.web_touch:
+				remove.text += "\n选择一张实例，整理牌组"
+			UiStyle.story_choice(remove, UiStyle.web_touch)
 	if option.is_empty():
 		return
 	_local_button(row, "campaign:mode:back", "返回行动", "campaign:deck_mode", "")
@@ -1016,11 +1073,18 @@ func _campaign_deck(offer: Dictionary, upgrade_only: bool) -> void:
 
 func _target_grid(parent: Node, prefix: String, mode: String, key: String, callback: Callable) -> void:
 	var grid := _grid(parent)
+	var width := MobileRooms.deck_grid(self, grid) if UiStyle.web_touch else 0.0
 	var cards := _array(view.get("cards"))
+	if UiStyle.web_touch and prefix == "rest":
+		for option in view.get("rest", {}).get("options", []):
+			if option.option_id == _choices.get("rest:option") and option.has("eligible_card_ids"):
+				cards = cards.filter(func(card): return option.eligible_card_ids.has(card.card_id))
 	for index in cards.size():
 		var card: Dictionary = cards[index]
 		var id := str(card.card_id)
 		var button := add_card(grid, prefix + ":" + mode + ":" + id, str(card.definition_id), _dict(card.get("detail")), _card_name(card), _choices.get(key, "") == id, func(): callback.call(card))
+		if UiStyle.web_touch:
+			MobileRooms.fit_card(button, width)
 		if mode == "upgrade" and not card.get("upgrade_detail") is Dictionary:
 			button.tooltip_text = "已达最高等级；可查看当前卡文。"
 	if cards.is_empty():
@@ -1050,7 +1114,12 @@ func _quote(offer: Dictionary, option: String, target: String = "", replacement:
 		if card.card_id == target:
 			label = _card_name(card)
 	var value := label + " · " if not target.is_empty() else ""
-	value += "金钱 %+d · 精力 %+d" % [int(quote.get("money_delta", 0)), int(quote.get("vitality_delta", 0))]
+	var money := int(quote.get("money_delta", 0))
+	var vitality := int(quote.get("vitality_delta", 0))
+	if MobileRooms.applies(self) and (money == 0) != (vitality == 0):
+		value += "金钱 %+d" % money if money != 0 else "精力 %+d" % vitality
+	else:
+		value += "金钱 %+d · 精力 %+d" % [money, vitality]
 	if not replacement.is_empty():
 		for relic in _array(view.get("relics")):
 			if relic.relic_id == replacement:
@@ -1167,7 +1236,7 @@ func _render_map() -> void:
 		add_child(_map_details_layer)
 		_map_details_layer.add_child(_map_preview)
 		_map_preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		var inset := maxf(16, (size.x - 680) * .5)
+		var inset := maxf(12, (size.x - 752) * .5)
 		_map_preview.offset_left = inset
 		_map_preview.offset_right = -inset
 		_map_preview.offset_top = 12
@@ -1176,7 +1245,7 @@ func _render_map() -> void:
 	else:
 		add_child(_map_preview)
 	var preview_column := VBoxContainer.new()
-	preview_column.add_theme_constant_override("separation",10)
+	preview_column.add_theme_constant_override("separation", 6 if phone else 10)
 	var preview_scroll := ScrollContainer.new()
 	preview_scroll.name = "RouteForecast"
 	preview_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -1187,7 +1256,8 @@ func _render_map() -> void:
 		details.add_theme_constant_override("separation", 6)
 		_map_preview.add_child(details)
 		var tools := add_row(details)
-		var heading := add_text(tools, "节点详情", 18, Color("3d382b"))
+		var heading := add_text(tools, "节点详情", 16, Color("76522c"))
+		heading.name = "RouteHeading"
 		heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		var close := add_button(tools, "map:close_details", "返回路线", {}, _close_mobile_map_details)
 		UiStyle.compact_button(close, 15, 94)
@@ -1229,7 +1299,10 @@ func _render_map() -> void:
 		row = add_row(footer)
 		row.add_theme_constant_override("separation", 6)
 		_add_abandon_button(row)
-		_map_selection_hint = add_text(row, "上下滑查看路线" if selected.is_empty() else description, 14, UiStyle.MUTED)
+		UiStyle.button_skin(_buttons["map:abandon"], "quiet", true)
+		UiStyle.compact_button(_buttons["map:abandon"], 14, 0)
+		_map_selection_hint = add_text(row, "轻点节点预览" if selected.is_empty() else description, 15, UiStyle.TERM_HIGHLIGHT)
+		_map_selection_hint.add_theme_font_size_override("font_size", 15 if size.x < 660 else roundi(16 * minf(1.25, UiStyle.text_scale)))
 		_map_selection_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	else:
 		row = _bottom(description + "  ·  再次点击已选节点进入 / 可双击")
@@ -1247,7 +1320,10 @@ func _render_map() -> void:
 	var overview_button := add_button(row, "map:overview", "收起" if _map_overview else ("全图" if phone else "全图概览"), {}, _toggle_map_overview)
 	overview_button.tooltip_text = "切换本页全图概览 · M"
 	if phone:
-		add_button(row, "map:details", "节点详情", {}, _open_mobile_map_details).disabled = preview_id.is_empty()
+		add_button(row, "map:details", "详情" if size.x < 660 else "路线详情", {}, _open_mobile_map_details).disabled = preview_id.is_empty()
+		if node_ids.has(selected):
+			var entry: Dictionary = nodes[node_ids.find(selected)]
+			_mobile_map_hint(entry, _buttons["node:" + selected].map_status)
 		for child in row.get_children():
 			if child is Button:
 				UiStyle.compact_button(child, 15, 52)
@@ -1307,12 +1383,18 @@ func _select_map_node(id: String) -> void:
 	var status := str(button.get("map_status")) if is_instance_valid(button) else ""
 	_map_selection_hint.text = "已选：%s · %s · 第%s层%s  ·  再次点击此节点进入 / 可双击" % [_map_node_title(selected_node), status, selected_node.layer, " · 高风险" if str(selected_node.kind) == "elite" else ""]
 	if UiStyle.web_touch:
-		_map_selection_hint.text = "%s · %s · %s层" % [_map_node_title(selected_node), status, selected_node.layer]
+		_mobile_map_hint(selected_node, status)
 	_map_selection_hint.tooltip_text = _map_selection_hint.text
 	var enter: Button = _buttons.get("map:enter")
 	enter.disabled = not reachable.has(id)
 	enter.tooltip_text = "确认前往预选节点；也可再次点击此节点或双击进入。" if reachable.has(id) else "这里只预览路线；请选择当前位置直接相连的可入节点。"
 	local_selection_changed.emit(_choices.duplicate(true))
+
+
+func _mobile_map_hint(selected_node: Dictionary, status: String) -> void:
+	_map_selection_hint.text = "第%s层  ·  %s  ·  %s" % [selected_node.layer, _map_node_title(selected_node), status]
+	if size.x < 660:
+		_map_selection_hint.text = "%s · %s" % [_map_node_title(selected_node), status]
 
 
 func _tap_map_node(id: String, generation: int) -> void:
@@ -1427,15 +1509,19 @@ func _focus_map_after_layout(canvas_ref: WeakRef, id: String, generation: int, s
 func _render_shop() -> void:
 	var shop := _dict(view.get("shop"))
 	_scope(str(shop.get("shop_id", "")))
-	reset_page("校园商店", "价格直接可见 · 点击商品预选 · 购买后继续浏览")
+	reset_page("" if UiStyle.web_touch else "校园商店", "" if UiStyle.web_touch else "价格直接可见 · 点击商品预选 · 购买后继续浏览")
 	_run_bar(header)
 	var removing: bool = _choices.get("shop:mode", "") == "remove"
 	var selected := str(_choices.get("shop:stock", ""))
+	if UiStyle.web_touch and not removing:
+		MobileRooms.shop(self, shop)
+		return
 	var summary := "请选择商品或移除服务。"
 	var action := {}
 	if removing:
 		var removal := _dict(shop.get("removal"))
-		add_text(header, "移除费用 %s · 已用 %s/%s 次 · 至少保留 %s 张" % [removal.get("price", 0), removal.get("used", 0), removal.get("max", 1), removal.get("minimum_deck_size", 0)], 16)
+		if not UiStyle.web_touch:
+			add_text(header, "移除费用 %s · 已用 %s/%s 次 · 至少保留 %s 张" % [removal.get("price", 0), removal.get("used", 0), removal.get("max", 1), removal.get("minimum_deck_size", 0)], 16)
 		_target_or_comparison("shop", "remove", "shop:card")
 		summary = "支付 %s 金钱 · 余额 %d · 移除后 %d 张牌" % [removal.get("price", 0), int(view.get("money", 0)) - int(removal.get("price", 0)), _array(view.get("cards")).size() - 1]
 		action = _action("remove_card", {"shop_id": shop.get("shop_id", ""), "card_instance_id": _choices.get("shop:card", "")})
@@ -1502,6 +1588,16 @@ func _render_shop() -> void:
 					_replacement_picker(body, "shop:" + id, id + ":replace")
 					if _choices.has(id + ":replace"):
 						action.payload.replace_relic_id = _choices[id + ":replace"]
+	if UiStyle.web_touch and removing:
+		var removal := _dict(shop.get("removal"))
+		var hint := "移除 ◉ %s · 已用 %s/%s · 至少保留 %s 张" % [removal.price, removal.used, removal.max, removal.minimum_deck_size]
+		var picked := not str(_choices.get("shop:card", "")).is_empty()
+		var buttons := _bottom(summary if picked else hint)
+		_local_button(buttons, "shop:removal", "返回货架", "shop:mode", "")
+		if picked:
+			_change_target(buttons, "shop:card")
+		add_button(buttons, "shop:confirm", "确认移除", action)
+		return
 	var row := _bottom(summary)
 	if not action.is_empty():
 		add_button(row, "shop:confirm", "移除这张卡" if removing else "购买所选商品", action)
@@ -1530,11 +1626,14 @@ func _render_event() -> void:
 		story.name = "EventNarrative"
 		for option in _array(event.get("options")):
 			var caption := CampusRoomIllustration.option_title(event_id,str(option.option_id),_event_option_name(str(option.option_id),str(option.get("label_key",""))))
-			var effects_text := UiStyle.describe_effects(_array(option.get("effects")))
-			caption += "\n消耗："+_cost_text(_dict(option.get("cost")))+(" · "+effects_text if not effects_text.is_empty() else " · 继续当前路线")
 			var blocking := _event_blocking_text(option)
-			if not blocking.is_empty():
-				caption += "\n不可用："+blocking
+			if UiStyle.web_touch:
+				caption = MobileRooms.option_caption(self, option, caption, blocking)
+			else:
+				var effects_text := UiStyle.describe_effects(_array(option.get("effects")))
+				caption += "\n消耗：" + _cost_text(_dict(option.get("cost"))) + (" · " + effects_text if not effects_text.is_empty() else " · 继续当前路线")
+				if not blocking.is_empty():
+					caption += "\n不可用：" + blocking
 			var uid := "event:option:leave" if option.option_id == "leave" else "event:"+str(option.option_id)
 			var pick: Button
 			if _event_needs_confirmation(option):
@@ -1546,15 +1645,19 @@ func _render_event() -> void:
 			pick.disabled = not option.get("enabled",true)
 			if pick.disabled:
 				pick.tooltip_text = blocking
-			UiStyle.story_choice(pick)
-		_bottom("点击行动执行 · 需要选牌或支付的行动先查看详情")
+			UiStyle.story_choice(pick, UiStyle.web_touch)
+		if not UiStyle.web_touch:
+			_bottom("点击行动执行 · 需要选牌或支付的行动先查看详情")
 		return
 
 	for option in _array(event.get("options")):
 		if str(option.option_id) != selected:
 			continue
-		add_text(header, CampusRoomIllustration.option_title(event_id,selected,_event_option_name(selected, str(option.get("label_key", "")))), 18)
+		if not UiStyle.web_touch:
+			add_text(header, CampusRoomIllustration.option_title(event_id,selected,_event_option_name(selected, str(option.get("label_key", "")))), 18)
 		var effects := _array(option.get("effects"))
+		var target_key := ""
+		var batch_count := 0
 		for index in effects.size():
 			var effect: Dictionary = effects[index]
 			var op := str(effect.get("op", ""))
@@ -1562,23 +1665,45 @@ func _render_event() -> void:
 			if op in ["upgrade_card", "remove_card"]:
 				if op == "upgrade_card" and effect.get("all_eligible", false):
 					var eligible := _array(option.get("eligible_card_ids"))
-					add_text(body, "将自动升级 %d 张工作牌" % eligible.size(), 19)
-					for card in _array(view.get("cards")):
-						if eligible.has(str(card.get("card_id", ""))):
-							_card_comparison(body, card, true)
+					if UiStyle.web_touch:
+						batch_count = eligible.size()
+						MobileRooms.compare_all(self, eligible)
+					else:
+						add_text(body, "将自动升级 %d 张工作牌" % eligible.size(), 19)
+						for card in _array(view.get("cards")):
+							if eligible.has(str(card.get("card_id", ""))):
+								_card_comparison(body, card, true)
 				else:
 					var mode := "upgrade" if op == "upgrade_card" else "remove"
 					_target_or_comparison("event:" + selected, mode, key)
+					if not str(_choices.get(key, "")).is_empty():
+						target_key = key
 			elif op in ["gain_card", "gain_relic"]:
 				var grid := _grid(body)
-				for candidate in _array(option.get("candidates", {}).get(str(index))):
+				var candidates := _array(option.get("candidates", {}).get(str(index)))
+				if UiStyle.web_touch:
+					grid.columns = clampi(candidates.size(), 1, 3)
+					grid.set_meta("short_relic_cards", true)
+				for candidate in candidates:
 					var id := _candidate_id(candidate)
-					add_card(grid, "event:%s:pick:%s" % [selected, id], id, _dict(option.get("candidate_details", {}).get(id)), UiStyle.label(id), _choices.get(key, "") == id, func(): _choose(key, id), op == "gain_relic")
+					var choice := add_card(grid, "event:%s:pick:%s" % [selected, id], id, _dict(option.get("candidate_details", {}).get(id)), UiStyle.label(id), _choices.get(key, "") == id, func(): _choose(key, id), op == "gain_relic")
+					if UiStyle.web_touch:
+						var width := minf((size.x - 80) / grid.columns, clampf((size.y - 165) / choice._face_ratio(), 86, 180))
+						MobileRooms.fit_card(choice, width)
 				if op == "gain_relic" and _relics_full():
 					_replacement_picker(body, "event:" + selected, selected + ":replace")
-		var row := _bottom("消耗：" + _cost_text(_dict(option.get("cost"))) + " · " + UiStyle.describe_effects(effects))
-		add_button(row, "event:confirm", "确认此行动", _event_action(event, option))
-		_cancel(row, "event:option", "返回所有选项")
+		var cost := _cost_text(_dict(option.get("cost")))
+		var summary := UiStyle.describe_effects(effects)
+		if batch_count > 0:
+			summary = "升级 %d 张工作牌" % batch_count
+		if not UiStyle.web_touch or cost != "无":
+			summary = "消耗" + (" " if UiStyle.web_touch else "：") + cost + " · " + summary
+		var row := _bottom(summary)
+		var confirm := "确认升级" if batch_count > 0 else "确认"
+		add_button(row, "event:confirm", confirm if UiStyle.web_touch else "确认此行动", _event_action(event, option))
+		_cancel(row, "event:option", "返回" if UiStyle.web_touch else "返回所有选项")
+		if UiStyle.web_touch and not target_key.is_empty():
+			_change_target(row, target_key)
 
 
 func _event_blocking_text(option: Dictionary) -> String:
@@ -1586,6 +1711,11 @@ func _event_blocking_text(option: Dictionary) -> String:
 	for item in _array(option.get("blocking")):
 		var code := str(item.get("code", ""))
 		var reason := str({"INSUFFICIENT_RESOURCE":"资源不足，行动后需至少保留1精力", "INVALID_TARGET":"当前牌组没有符合条件的目标", "ALREADY_RESOLVED":"本次事件已经完成"}.get(code,"当前条件不满足"))
+		if UiStyle.web_touch:
+			if code == "INVALID_TARGET":
+				reason = "没有符合条件的牌"
+			elif code == "INSUFFICIENT_RESOURCE":
+				reason = "资源不足，须保留 1 精力"
 		if not reasons.has(reason):
 			reasons.append(reason)
 	return "；".join(reasons)
@@ -1594,17 +1724,23 @@ func _event_blocking_text(option: Dictionary) -> String:
 func _render_rest() -> void:
 	var rest := _dict(view.get("rest"))
 	_scope(str(view.get("current_node_id", "")))
-	reset_page("休整时光", "点击恢复即可休息 · 升级与移除先选牌")
+	reset_page("" if UiStyle.web_touch else "休整时光", "" if UiStyle.web_touch else "点击恢复即可休息 · 升级与移除先选牌")
 	_run_bar(header)
 	var selected := str(_choices.get("rest:option", ""))
-	_room_expanded = selected in ["upgrade","remove"]
+	_room_expanded = not selected.is_empty() if UiStyle.web_touch else selected in ["upgrade","remove"]
 	if not _room_expanded:
 		_show_room("R","宿舍休息")
-		add_text(body,"精力 %s / %s" % [view.get("vitality",0),view.get("max_vitality",0)],23)
+		if not UiStyle.web_touch:
+			add_text(body,"精力 %s / %s" % [view.get("vitality",0),view.get("max_vitality",0)],23)
 	var options := body
 	for option in _array(rest.get("options")):
-		var caption := _rest_name(str(option.option_id))+"\n"
-		caption += "实际回复 %s 精力" % rest.get("effective_heal_amount",rest.get("heal_amount",0)) if not option.get("needs_card",false) else "查看牌组，比较后确认一张实例"
+		if UiStyle.web_touch and _room_expanded:
+			break
+		var caption := _rest_name(str(option.option_id))
+		if not option.get("needs_card", false):
+			caption += "\n实际回复 %s 精力" % rest.get("effective_heal_amount", rest.get("heal_amount", 0))
+		elif not UiStyle.web_touch:
+			caption += "\n查看牌组，比较后确认一张实例"
 		if str(option.option_id) == "heal" and int(rest.get("rx_heal_bonus", 0)) > 0:
 			caption += "（含%s +%d）" % [UiStyle.label("RX-C26"), int(rest.rx_heal_bonus)]
 		var pick: Button
@@ -1613,6 +1749,12 @@ func _render_rest() -> void:
 		else:
 			pick = add_button(options,"rest:option:"+str(option.option_id),caption,_action("take_rest",{"node_id":view.get("current_node_id",""),"option_id":option.option_id}))
 		pick.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		if UiStyle.web_touch:
+			pick.disabled = not option.get("enabled", true)
+			if pick.disabled and option.get("needs_card", false):
+				pick.text += "\n没有符合条件的牌"
+			UiStyle.story_choice(pick, true)
+			continue
 		pick.custom_minimum_size.y = 80*UiStyle.text_scale
 		for state in ["normal","hover","pressed","disabled","focus"]:
 			var skin := pick.get_theme_stylebox(state).duplicate() as StyleBox
@@ -1634,13 +1776,24 @@ func _render_rest() -> void:
 			continue
 		var payload := {"node_id": view.get("current_node_id", ""), "option_id": selected}
 		if option.get("needs_card", false):
-			_target_or_comparison("rest", "upgrade" if selected == "upgrade" else "remove", "rest:card")
+			_target_or_comparison("rest", "upgrade" if selected in ["upgrade", "train"] else "remove", "rest:card")
 			payload.card_instance_id = _choices.get("rest:card", "")
 			summary = "升级所选实例 · 确认前可取消"
 		else:
 			summary = "实际回复 %s 精力 · 当前 %s/%s" % [rest.get("effective_heal_amount", rest.get("heal_amount", 0)), view.get("vitality", 0), view.get("max_vitality", 0)]
 			add_text(body, summary, 24)
 		action = _action("take_rest", payload)
+	if UiStyle.web_touch:
+		if selected.is_empty():
+			return
+		var upgrading := selected in ["upgrade", "train"]
+		var picked := not str(_choices.get("rest:card", "")).is_empty()
+		var row := _bottom("宿舍休整")
+		_cancel(row, "rest:option", "返回休整")
+		if picked:
+			_change_target(row, "rest:card")
+		add_button(row, "rest:confirm", "确认升级" if upgrading else "确认移除", action)
+		return
 	var row := _bottom(summary)
 	if not action.is_empty():
 		add_button(row, "rest:confirm", "确认休整", action)
@@ -1648,7 +1801,28 @@ func _render_rest() -> void:
 		_cancel(row, "rest:option")
 
 
+func _change_target(row: HBoxContainer, key: String) -> void:
+	add_button(row, "target:change", "换一张", {}, func():
+		_choices.erase(key)
+		if key == "campaign:target":
+			_choices.erase("campaign:option")
+		refresh_local()
+		_scroll_position.y = _target_scroll)
+
+
 func _target_or_comparison(prefix: String, mode: String, key: String) -> void:
+	if UiStyle.web_touch:
+		for card in _array(view.get("cards")):
+			if str(card.card_id) == str(_choices.get(key, "")):
+				MobileRooms.compare(self, body, card, mode == "upgrade")
+				return
+		_target_grid(body, prefix, mode, key, func(card):
+			_target_scroll = _scroll.scroll_vertical
+			if prefix == "campaign":
+				_choices["campaign:option"] = mode
+			_choose(key, str(card.card_id))
+			_scroll_position = Vector2i.ZERO)
+		return
 	_target_grid(body, prefix, mode, key, func(card): _choose(key, str(card.card_id)))
 	if not str(_choices.get(key, "")).is_empty():
 		_selected_comparison(key, mode == "upgrade")
@@ -2270,7 +2444,9 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_ESCAPE:
-			if screen == "settings":
+			if _buttons.has("story:read") and not _scroll.visible and not is_instance_valid(_inspector):
+				press("story:read")
+			elif screen == "settings":
 				press("settings:back")
 			elif is_instance_valid(_card_preview):
 				close_card_preview()

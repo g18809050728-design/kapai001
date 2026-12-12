@@ -67,6 +67,9 @@ func _run() -> void:
 				_check_actor(actor, viewport_size)
 			var ddl := battle.find_child("TurnDdlValue", true, false) as Label
 			_check(is_instance_valid(ddl) and ddl.get_theme_font_size("font_size") >= 17 and ddl.get_global_rect().size.x >= 134, "readable round and DDL in the top rail at %s / %s%%" % [viewport_size, percent])
+			_check(ddl.get_theme_font("font").get_string_size(ddl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, ddl.get_theme_font_size("font_size")).x <= ddl.size.x, "turn and DDL fit without clipping")
+			if viewport_size.x >= 844:
+				_check(battle._hand_cards.front().size.x >= 90, "opening hand uses the wide tray")
 			for intent: Label in battle.find_children("TaskIntent_*", "Label", true, false):
 				_check(intent.get_theme_font_size("font_size") >= 14 and intent.get_global_rect().end.y < battle._touch_hand.global_position.y, "intent labels stay on the battlefield")
 			_check(battle.tutorial_anchor("battle_intents").has_area() and battle.tutorial_anchor("battle_focus").has_area(), "tutorial anchors follow mobile controls")
@@ -116,6 +119,7 @@ func _run() -> void:
 	await _settle()
 	_check(before_battle == fixtures.fingerprint(shell.session), "releasing after a long press preserves the run state")
 	current.close_card_preview()
+	await _verify_canvas(current, shell)
 	await _verify_selection_restore(current)
 	await _verify_hand_snap(current)
 	_verify_roster(current)
@@ -227,6 +231,43 @@ func _verify_abandon(shell: GameShell, desktop: bool) -> void:
 		_check(shell.press("map:abandon") and shell.press("map:abandon_confirm") and shell.session.get_view().terminal_summary.result == "abandoned", "the armed desktop button submits one actual abandon command")
 
 
+func _verify_canvas(battle: BattleScreen, shell: GameShell) -> void:
+	var full := Rect2(Vector2.ZERO, Vector2(root.size))
+	shell.set_web_safe_area([47, 0, 47, 21])
+	await _settle()
+	_check(battle.get_global_rect() == Rect2(47, 0, 750, 369), "cutouts and the home indicator inset the interaction layer once")
+	_check(battle.get_node("BattleRoomBackground").get_global_rect() == full, "artwork covers the full screen including cutouts")
+	_check(battle.get_global_rect().encloses(battle._buttons["battle:end_turn"].get_global_rect()), "end turn stays inside safe bounds")
+	shell.set_web_safe_area([0, 0, 0, 0])
+	root.size = Vector2i(740, 278)
+	await _settle()
+	for meter in battle._task_meters.values():
+		var label: Label = meter.label
+		_check(label.get_global_rect().end.y < battle._touch_hand.global_position.y, "short viewport keeps health above the hand")
+		_check(label.get_theme_font("font").get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.get_theme_font_size("font_size")).x <= label.size.x, "short viewport shows the shield value")
+	var reading := battle._card_hover_target(battle._hand_cards.front())
+	reading.detail = "长文本效果\n".repeat(15)
+	reading.glossary = "完成量：多行解释。\n".repeat(12)
+	battle._pin_card_detail(reading)
+	await _settle()
+	var area := battle._hover_scroll.get_global_rect()
+	_check(area.size.x >= 600 and area.size.y >= 145, "short landscape offers a wide reading area at 150%")
+	_check(battle._hover_meta.text.contains(reading.target_label), "touch detail names the actual target")
+	var tab := battle._glossary_toggle.get_global_rect()
+	_check(not tab.intersects(battle._touch_detail_close.get_global_rect()), "close and glossary have separate touch areas")
+	battle._hover_scroll.scroll_vertical = 80
+	await _tap(battle._glossary_toggle)
+	_check(battle._glossary_open and battle._glossary_toggle.get_global_rect() == tab, "glossary opens in place via touch")
+	root.size = Vector2i(740, 320)
+	await _settle()
+	_check(battle._glossary_open and battle._hover_panel.visible, "browser height change preserves the open glossary")
+	await _tap(battle._effect_tab)
+	_check(not battle._glossary_open and battle._hover_scroll.scroll_vertical == 80, "returning restores long effects")
+	await _tap(battle._touch_detail_close)
+	root.size = SIZES[2]
+	await _settle()
+
+
 func _verify_selection_restore(battle: BattleScreen) -> void:
 	for card: BattleCard in battle._hand_cards:
 		var id := str(card.card_data.card_id)
@@ -236,6 +277,10 @@ func _verify_selection_restore(battle: BattleScreen) -> void:
 			continue
 		await _tap(card)
 		_check(battle._selected_card_id == id and battle._feedback_text.is_empty(), "selecting a target card keeps its highlight without an instruction")
+		_check(battle._buttons["battle:cancel"].visible, "target selection immediately offers cancel")
+		await _tap(battle._buttons["battle:cancel"])
+		_check(battle._selected_card_id.is_empty(), "touch cancels selection before rebuilding the hand")
+		await _tap(card)
 		await _tap(battle._buttons["battle:draw"])
 		await _tap(battle._buttons["battle:close_panel"])
 		_check(battle._selected_card_id == id, "returning from a pile preserves the selected hand card")

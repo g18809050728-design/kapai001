@@ -43,6 +43,17 @@ var _terms: Array[String] = []
 static var _bold: FontVariation
 
 
+static func touch_size(available: Vector2) -> Vector2:
+	var width := minf(640 * minf(UiStyle.text_scale, 1.2), available.x - 20)
+	var height := minf(460 * minf(UiStyle.text_scale, 1.2), available.y - 16)
+	return Vector2(width, height)
+
+
+static func target_label(detail: Dictionary) -> String:
+	var key := str(detail.get("target", "self"))
+	return str({"task": "单个任务", "self": "自身", "all_tasks": "全部任务", "unit": "一位同学"}.get(key, UiStyle.label(key)))
+
+
 static func bold_font() -> Font:
 	if _bold == null:
 		_bold = FontVariation.new()
@@ -152,7 +163,7 @@ func configure(id: String, detail: Dictionary, text: String, keyword_help: Strin
 			_chip("精力  %s" % detail.vitality_cost, Color("e7b2a2"))
 		if int(detail.get("upgrade_level", 0)) > 0:
 			_chip("已升级", UiStyle.TERM_HIGHLIGHT)
-		var target_name := str({"task": "单个任务", "self": "自身", "all_tasks": "全部任务", "unit": "一位同学"}.get(str(detail.get("target", "self")), UiStyle.label(str(detail.get("target", "self")))))
+		var target_name := target_label(detail)
 		target = _label("作用目标   " + target_name, 14, SECONDARY)
 		target.name = "CardIntroductionTarget"
 	else:
@@ -205,10 +216,19 @@ func configure(id: String, detail: Dictionary, text: String, keyword_help: Strin
 	glossary.add_theme_constant_override("line_separation", 5)
 	render_glossary(glossary, keyword_help)
 	glossary_box.hide()
-	controls = tabs if compact and tabs.visible else HBoxContainer.new()
+	controls = HBoxContainer.new()
 	controls.add_theme_constant_override("separation", 6)
-	if controls != tabs:
-		add_child(controls)
+	add_child(controls)
+	if compact:
+		# Keep all actions in the same row even when this card has no glossary.
+		move_child(controls, 0)
+		title.reparent(controls, false)
+		title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		tabs.reparent(controls, false)
+		if is_instance_valid(target):
+			target.reparent(attributes, false)
+			target.autowrap_mode = TextServer.AUTOWRAP_OFF
+			target.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	toggle.pressed.connect(func(): set_glossary_open(true))
 	effect_tab.pressed.connect(func(): set_glossary_open(false))
 	effects.meta_clicked.connect(func(term: Variant): set_glossary_open(true, str(term)))

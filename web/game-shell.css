@@ -4,6 +4,10 @@
     font-display: swap;
 }
 
+html.game-touch, .game-touch body, .game-touch #game-workspace {
+    overscroll-behavior: none;
+}
+
 #game-workspace {
     position: fixed;
     inset: 0;
@@ -23,6 +27,16 @@
     overflow: hidden;
 }
 
+/* Once Godot handles the safe rectangle, only the artwork spans the cutouts. */
+#game-workspace.game-bleed {
+    height: 100dvh;
+}
+
+.game-bleed #game-frame {
+    position: absolute;
+    inset: 0;
+}
+
 #game-frame #canvas {
     display: block;
     width: 100%;
@@ -33,9 +47,30 @@
 #game-controls {
     position: absolute;
     z-index: 2;
-    top: 4px;
+    top: calc(env(safe-area-inset-top) + 4px);
     left: 50%;
     transform: translateX(-50%);
+}
+
+#game-controls.recovering {
+    display: flex;
+    gap: 6px;
+    padding: 3px;
+    border-radius: 7px;
+    background: #15232ef5;
+    box-shadow: 0 3px 12px #08111966;
+    white-space: nowrap;
+}
+
+#game-controls.recovering button {
+    min-height: 44px;
+    padding: 5px 14px;
+}
+
+#game-controls.recovering #game-fullscreen {
+    color: #ffedc0;
+    background: #665235;
+    border-color: #edcb86;
 }
 
 #game-controls[hidden], #game-rotate[hidden], #game-fullscreen-notice[hidden], #game-keyboard-done[hidden] {
@@ -64,9 +99,9 @@
 }
 
 #game-frame .game-keyboard-field {
-    left: 6px !important;
+    left: calc(env(safe-area-inset-left) + 6px) !important;
     top: calc(var(--keyboard-top, 0px) + 4px) !important;
-    width: calc(100% - 75px) !important;
+    width: calc(100% - 75px - env(safe-area-inset-left) - env(safe-area-inset-right)) !important;
     height: 52px !important;
     z-index: 4 !important;
     padding: 8px 12px !important;
@@ -80,7 +115,7 @@
 }
 
 #game-keyboard-done {
-    right: 6px;
+    right: calc(env(safe-area-inset-right) + 6px);
 }
 
 #game-workspace button:focus-visible {
