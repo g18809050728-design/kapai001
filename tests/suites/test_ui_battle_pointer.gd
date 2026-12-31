@@ -29,7 +29,11 @@ func run() -> Array[String]:
 	_mouse_move(source)
 	await _frames()
 	_check(not _battle()._hover_panel.visible, "brief card hover does not open an introduction")
-	await _shell.get_tree().create_timer(.75).timeout
+	# Wait for the frame-driven dwell to open the actual panel. A wall-clock
+	# timer can expire before the UI has processed enough frames under load.
+	var hover_deadline := Time.get_ticks_msec() + 3000
+	while not _battle()._hover_panel.visible and Time.get_ticks_msec() < hover_deadline:
+		await _shell.get_tree().process_frame
 	_check(_battle()._hovered_card == card, "mouse hover raises the physical card")
 	_check(_fingerprint() == original, "hover preserves state and RNG")
 	_check(

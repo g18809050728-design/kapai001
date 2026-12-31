@@ -1,0 +1,5 @@
+﻿用例编号,范围,状态,本轮实测,证据
+EXT-UI-01,全量界面,通过,36 组全部执行，0 项失败，1112.6 秒，退出码 0。,整改证据/full-ui.log
+AT-F02-READ,侧边读卡,通过,原 8 项遮挡断言通过。原生 737 项，成品 701 项。,整改证据/card-dwell-final.log；整改证据/native-card-matrix.log；整改证据/packed-card-matrix.log
+EXT-RULE-02,完整规则和 Boss 三阶段,通过,完整入口运行 196.1 秒，退出码 0。Boss 三个阶段均通过显示、恢复与一次结算核对。仍有既有 Godot 退出资源清理诊断，保留原始日志，由工程与测试继续跟踪。,整改证据/full-rules.log
+WEB-DEPLOY,公网静态资源与服务就绪,通过,HTTPS 下 19 份资源一致，含 12 个分片。两项 API 就绪均为 200。,整改证据/public-verification.json；整改证据/services-after-publication.log

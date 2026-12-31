@@ -199,7 +199,15 @@ func add_card(parent: Node, uid: String, id: String, detail: Dictionary, caption
 	card.set_meta("uid", uid)
 	parent.add_child(card)
 	_buttons[uid] = card
-	card.pressed.connect(callback)
+	card.pressed.connect(func():
+		if card.allows_activation():
+			callback.call())
+	card.hold_inspect_requested.connect(func(value: UiOfferCard):
+		if _preview_pinned or value.get_meta("tap_only", false) or value.get_meta("draw_pending", false) or value.get_meta("card_in_flight", false):
+			return
+		close_card_preview()
+		_preview_card = value
+		_show_card_preview(true))
 	card.inspect_requested.connect(func(value: UiOfferCard, immediate: bool):
 		if value.get_meta("tap_only", false) or value.get_meta("draw_pending", false) or value.get_meta("card_in_flight", false):
 			return

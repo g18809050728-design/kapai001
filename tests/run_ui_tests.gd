@@ -60,6 +60,8 @@ func _run_suites() -> Array[String]:
 		"test_test_room_ui",
 		"test_test_room_e2e"
 	]:
+		var started := Time.get_ticks_msec()
+		print("UI_SUITE_START ", path)
 		var script: Script = load("res://tests/suites/%s.gd" % path)
 		if script == null or not script.can_instantiate():
 			failures.append("G7 UI suite failed to load: " + path)
@@ -67,6 +69,9 @@ func _run_suites() -> Array[String]:
 		var suite = script.new()
 		var result = await suite.run()
 		failures.append_array(result)
+		print("UI_SUITE_END ", path, " failures=", result.size(), " elapsed_ms=", Time.get_ticks_msec() - started)
+		if not result.is_empty():
+			print("UI_SUITE_FAILURES ", path, " ", JSON.stringify(result))
 		suite = null
 		script = null
 	return failures

@@ -101,6 +101,15 @@ var _touch_detail_close: Button
 var _touch_detail_cover: ColorRect
 var _touch_detail_focus: Control
 var _touch_card_started_ms := 0
+var _touch_index := -1
+var _touch_mouse_device := 0
+var _touch_mouse_tracking := false
+var _emulated_hand_press := false
+var _touch_card_inspected := false
+var _touch_card_moved := false
+var _touch_hand_scrolling := false
+var _touch_hand_origin := 0
+var _touch_choice_origin := Vector2i.ZERO
 var _battle_layout_size := Vector2.ZERO
 var _battle_resize_pending := false
 var _hand_top := 548.0
@@ -389,6 +398,8 @@ func _release_pilot_actor_cache() -> void:
 
 
 func _reset_stage() -> void:
+	if UiStyle.web_touch and _dragging:
+		_cancel_selection()
 	if is_instance_valid(_touch_hand):
 		_touch_hand_x = _touch_hand.scroll_horizontal
 	if is_instance_valid(_touch_tasks):
@@ -406,7 +417,7 @@ func _reset_stage() -> void:
 		_toolbar.close_menu(false)
 	_toolbar = null
 	close_card_preview()
-	_pointer_card = null
+	_end_touch_card_pointer()
 	_hovered_card = null
 	_hover_target = {}
 	_drag_ghost = null
@@ -473,10 +484,16 @@ func _rebuild_for_size() -> void:
 
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(_reference) and _reference.visible:
+		if UiStyle.web_touch:
+			_cancel_touch_card_pointer()
 		return
 	if _result_pending or not is_visible_in_tree() or not is_instance_valid(_stage):
 		return
 	if is_instance_valid(_full_map) and _full_map.visible:
+		if UiStyle.web_touch:
+			_cancel_touch_card_pointer()
+		return
+	if UiStyle.web_touch and _route_touch_card_input(event):
 		return
 	if event is InputEventScreenTouch and event.canceled:
 		if _dragging:
@@ -505,15 +522,6 @@ func _input(event: InputEvent) -> void:
 			close_card_preview()
 			get_viewport().set_input_as_handled()
 		return
-	if UiStyle.web_touch:
-		if event is InputEventScreenTouch:
-			if event.pressed:
-				_begin_touch_card_hold(event.position)
-			else:
-				_finish_touch_card_hold(event.position)
-			return
-		if event is InputEventScreenDrag and event.position.distance_to(_pointer_start) >= 10:
-			_pointer_card = null
 	if event is InputEventMouse:
 		_touch_pointer = event.device == InputEvent.DEVICE_ID_EMULATION
 		_pointer_position = event.position
@@ -584,7 +592,6 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if UiStyle.web_touch and event is InputEventMouse:
-		_track_touch_card(event)
 		return
 	if is_locked() or not _panel_text.is_empty():
 		return
@@ -656,45 +663,170 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-func _begin_touch_card_hold(point: Vector2) -> void:
+func _route_touch_card_input(event: InputEvent) -> bool:
+	# Godot may emit mouse emulation before or after its source touch. Own the
+	# complete hand gesture so a release cannot also activate a card or enemy.
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			var card := _touch_card_at(event.position)
+			var menu_open := is_instance_valid(_toolbar) and _toolbar.is_menu_open()
+			_emulated_hand_press = _touch_index >= 0 or (_pinned_card_detail.is_empty() and not _preview_pinned and not menu_open and is_instance_valid(card))
+		if _emulated_hand_press:
+			if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+				_emulated_hand_press = false
+			get_viewport().set_input_as_handled()
+			return true
+		return false
+	if _preview_pinned or (is_instance_valid(_toolbar) and _toolbar.is_menu_open()):
+		_cancel_touch_card_pointer()
+		return false
+	var tracking := _touch_index >= 0 or _touch_mouse_tracking
+	if event is InputEventScreenTouch:
+		if event.pressed and not tracking and _pinned_card_detail.is_empty() and _begin_touch_card_hold(event.position):
+			_touch_index = event.index
+		elif tracking:
+			if not event.pressed and event.index == _touch_index:
+				if event.canceled:
+					_cancel_touch_card_pointer()
+				else:
+					_finish_touch_card_hold(event.position)
+		else:
+			return false
+	elif event is InputEventScreenDrag and tracking:
+		if event.index == _touch_index:
+			_move_touch_card(event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed and not tracking and _pinned_card_detail.is_empty() and _begin_touch_card_hold(event.position):
+			_touch_mouse_tracking = true
+			_touch_mouse_device = event.device
+		elif _touch_mouse_tracking and not event.pressed and event.device == _touch_mouse_device:
+			if event.canceled:
+				_cancel_touch_card_pointer()
+			else:
+				_finish_touch_card_hold(event.position)
+		else:
+			return false
+	elif event is InputEventMouseMotion and _touch_mouse_tracking and event.device == _touch_mouse_device:
+		_move_touch_card(event.position)
+	else:
+		return false
+	get_viewport().set_input_as_handled()
+	return true
+
+
+func _touch_card_at(point: Vector2) -> BattleCard:
 	var target := _hover_card_at(point)
-	var card := _buttons.get(target.get("uid", "")) as BattleCard
-	if card == _pointer_card:
-		return
+	var uid := str(target.get("uid", ""))
+	if is_locked():
+		uid = "choice:" + uid.trim_prefix("card:")
+	return _buttons.get(uid) as BattleCard
+
+
+func _begin_touch_card_hold(point: Vector2) -> bool:
+	var card := _touch_card_at(point)
+	if not is_instance_valid(card):
+		return false
 	_pointer_card = card
 	_pointer_start = point
+	_pointer_position = point
+	_touch_pointer = true
 	_touch_card_started_ms = Time.get_ticks_msec()
+	_touch_card_inspected = false
+	_touch_card_moved = false
+	_touch_hand_scrolling = false
+	_touch_hand_origin = _touch_hand.scroll_horizontal if is_instance_valid(_touch_hand) else 0
+	_touch_choice_origin = Vector2i(_choice_scroll.scroll_horizontal, _choice_scroll.scroll_vertical) if is_instance_valid(_choice_scroll) else Vector2i.ZERO
+	return true
 
 
 func _check_touch_card_hold() -> bool:
-	if not is_instance_valid(_pointer_card) or Time.get_ticks_msec() - _touch_card_started_ms < 500:
+	if not is_instance_valid(_pointer_card) or _touch_card_inspected or _touch_card_moved or _dragging or Time.get_ticks_msec() - _touch_card_started_ms < 500:
 		return false
 	var target := _card_hover_target(_pointer_card)
-	_pointer_card = null
+	_touch_card_inspected = true
 	_pin_card_detail(target)
 	return true
 
 
-func _finish_touch_card_hold(point: Vector2) -> void:
+func _move_touch_card(point: Vector2) -> void:
+	_pointer_position = point
 	if not is_instance_valid(_pointer_card):
 		return
-	var card := _pointer_card
-	var stationary := point.distance_to(_pointer_start) < 10
-	if stationary and _check_touch_card_hold():
+	var delta := point - _pointer_start
+	_touch_card_moved = _touch_card_moved or delta.length() >= 10
+	if not _touch_card_moved:
 		return
+	if _touch_card_inspected:
+		close_card_preview()
+		_touch_card_inspected = false
+	if is_locked():
+		if is_instance_valid(_choice_scroll):
+			_choice_scroll.scroll_horizontal = _touch_choice_origin.x - roundi(delta.x)
+			_choice_scroll.scroll_vertical = _touch_choice_origin.y - roundi(delta.y)
+		return
+	if not _panel_text.is_empty() or not _hand_cards.has(_pointer_card):
+		return
+	if not _dragging and delta.length() > BattleCard.TOUCH_DRAG_DISTANCE:
+		var above_hand := point.y < _touch_hand.get_global_rect().position.y - 8 and delta.y < -BattleCard.TOUCH_DRAG_DISTANCE
+		if not above_hand and (_touch_hand_scrolling or absf(delta.x) >= absf(delta.y)):
+			_touch_hand_scrolling = true
+		elif not _pointer_card.disabled:
+			_touch_hand.scroll_horizontal = _touch_hand_origin
+			_touch_hand_scrolling = false
+			_begin_drag()
+	if _touch_hand_scrolling:
+		_touch_hand.scroll_horizontal = _touch_hand_origin - roundi(delta.x)
+	elif _dragging:
+		_move_drag(point)
+	_update_pointer(0.0)
+
+
+func _finish_touch_card_hold(point: Vector2) -> void:
+	_move_touch_card(point)
+	if _dragging:
+		_finish_drag(point)
+		_end_touch_card_pointer()
+		return
+	if not is_instance_valid(_pointer_card):
+		_end_touch_card_pointer()
+		return
+	var card := _pointer_card
+	var inspected := _touch_card_inspected or _check_touch_card_hold()
+	var tapped := not _touch_card_moved and not inspected
+	if _touch_hand_scrolling:
+		_snap_touch_hand()
+	_end_touch_card_pointer()
+	if tapped:
+		if card.disabled and not is_locked():
+			_show_disabled_card_feedback(card)
+		elif not card.disabled:
+			press(str(card.get_meta("uid", "")))
+
+
+func _snap_touch_hand() -> void:
+	if is_instance_valid(_touch_hand) and not _hand_cards.is_empty():
+		var stride := _hand_cards[0].size.x + 6
+		_touch_hand.scroll_horizontal = roundi(float(_touch_hand.scroll_horizontal) / stride) * roundi(stride)
+
+
+func _end_touch_card_pointer() -> void:
 	_pointer_card = null
-	if stationary and card.disabled and not is_locked():
-		_show_disabled_card_feedback(card)
+	_touch_index = -1
+	_touch_mouse_tracking = false
+	_touch_card_inspected = false
+	_touch_card_moved = false
+	_touch_hand_scrolling = false
 
 
-func _track_touch_card(event: InputEventMouse) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			_begin_touch_card_hold(event.position)
-		else:
-			_finish_touch_card_hold(event.position)
-	if event is InputEventMouseMotion and event.position.distance_to(_pointer_start) >= 10:
-		_pointer_card = null
+func _cancel_touch_card_pointer() -> void:
+	if _dragging:
+		_cancel_selection()
+	_end_touch_card_pointer()
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT] and UiStyle.web_touch:
+		_cancel_touch_card_pointer()
 
 
 func _card_at(point: Vector2) -> BattleCard:
@@ -972,17 +1104,37 @@ func _layout_hover_sections(width: float, height: float, factor: float, card_det
 		content_top = _hover_meta.get_rect().end.y + 8
 		body_bottom = height - 12
 	if has_glossary:
+		_glossary_toggle.text = "名词解释"
+		CardIntroduction.style_reading_tab(_glossary_toggle, _glossary_open)
+		CardIntroduction.style_reading_tab(_effect_tab, not _glossary_open)
+	var tab_minimum := maxf(
+		_effect_tab.get_combined_minimum_size().y, _glossary_toggle.get_combined_minimum_size().y
+	) if has_glossary and not touch_card else 0.0
+	toggle_height = maxf(toggle_height, tab_minimum)
+	var compact_card := (
+		card_detail and not UiStyle.web_touch and has_glossary
+		and (body_bottom - toggle_top - toggle_height - 8.0) * _stage.scale.y < 80.0
+	)
+	if compact_card:
+		# Share the metadata row with the tabs so large text leaves room to scroll.
+		toggle_top = 50.0
+		toggle_height = maxf(44.0, tab_minimum)
+		tab_width = maxf(76.0, 64.0 * factor)
+		tab_left = width - content_left - tab_width * 2 - 8
+		_hover_meta.size.x = tab_left - content_left - 8
+		body_bottom = hint_top - 4.0
+	if has_glossary:
 		_glossary_toggle.visible = true
 		_effect_tab.visible = true
 		_effect_tab.position = Vector2(tab_left, toggle_top)
 		_effect_tab.size = Vector2(tab_width, toggle_height)
 		_glossary_toggle.position = Vector2(tab_left + tab_width + 8, toggle_top)
 		_glossary_toggle.size = Vector2(tab_width, toggle_height)
-		_glossary_toggle.text = "名词解释"
-		CardIntroduction.style_reading_tab(_glossary_toggle, _glossary_open)
-		CardIntroduction.style_reading_tab(_effect_tab, not _glossary_open)
 		if not touch_card:
-			content_top = toggle_top + toggle_height + 8
+			var tabs_bottom := maxf(_effect_tab.get_rect().end.y, _glossary_toggle.get_rect().end.y)
+			content_top = tabs_bottom + 8
+			if compact_card:
+				content_top = maxf(tabs_bottom, _hover_meta.get_rect().end.y) + 4
 		_glossary_box.visible = _glossary_open
 		_glossary_box.position = Vector2(content_left, content_top)
 		_glossary_box.size = Vector2(content_width, maxf(40, body_bottom - content_top))
@@ -1035,17 +1187,26 @@ func _place_card_detail(target: Dictionary) -> void:
 	for card in _hand_cards:
 		if is_instance_valid(card) and card.is_visible_in_tree():
 			bottom = minf(bottom, (inverse * card.get_global_rect()).position.y - 8)
-	var available := Rect2(12, top, _stage.size.x - 24, maxf(0, bottom - top))
-	if available.size.y < 130:
-		_hover_panel.visible = false
-		return
-	var width := minf(_hover_panel.size.x, available.size.x)
-	var height := minf(_hover_panel.size.y, available.size.y)
+	var width := minf(_hover_panel.size.x, _stage.size.x - 24)
 	var right := bounds.end.x + gap
 	var left := bounds.position.x - gap - width
-	var x := right if right + width <= available.end.x else left
+	var x := clampf(right if right + width <= _stage.size.x - 12 else left, 12, _stage.size.x - 12 - width)
+	if is_instance_valid(_hint_label) and _hint_label.is_visible_in_tree():
+		var hint := inverse * _hint_label.get_global_rect()
+		if Rect2(x, top, width, maxf(0, bottom - top)).intersects(hint):
+			var above := hint.position.y - 4
+			var below := hint.end.y + 4
+			# Use the larger reading area without obscuring the action hint.
+			if bottom - below >= above - top:
+				top = below
+			else:
+				bottom = above
+	if bottom - top < 130:
+		_hover_panel.visible = false
+		return
+	var height := minf(_hover_panel.size.y, bottom - top)
 	_hover_panel.size = Vector2(width, height)
-	_hover_panel.position = Vector2(clampf(x, available.position.x, available.end.x - width), available.end.y - height)
+	_hover_panel.position = Vector2(x, bottom - height)
 
 
 func _place_hover_panel() -> void:
@@ -1662,25 +1823,30 @@ func _begin_drag() -> void:
 	}
 	_active_preview = _preview(_preview_draft)
 	_drag_ghost = BattleCard.new()
-	_drag_ghost.configure_drag(_pointer_card.card_data)
+	_drag_ghost.configure_drag(_pointer_card.card_data, Vector2(116, 146) if UiStyle.web_touch else BattleCard.FACE_SIZE)
+	if UiStyle.web_touch:
+		_drag_ghost.scale = Vector2.ONE
 	_stage.add_child(_drag_ghost)
 	_pointer_card.modulate.a = 0.3
 	_apply_preview_gating()
 	_sync_card_visuals()
-	_hint_label.text = "松手出牌 · 拖回手牌区域或右键取消"
+	if is_instance_valid(_hint_label):
+		_hint_label.text = "松手出牌 · 拖回手牌区域或右键取消"
 	_move_drag(_pointer_position)
 
 
 func _move_drag(point: Vector2) -> void:
 	if is_instance_valid(_drag_ghost):
 		var local := _stage.get_global_transform_with_canvas().affine_inverse() * point
+		if UiStyle.web_touch and not _target_at(point).is_empty():
+			local += Vector2(-_drag_ghost.size.x * .7, 33)
 		_drag_ghost.move_drag(local)
 
 
 func _target_at(point: Vector2) -> String:
 	for uid in _target_frames:
 		var button: Button = _buttons[uid]
-		if not button.disabled and button.get_global_rect().has_point(point):
+		if not button.disabled and button.is_visible_in_tree() and _visible_card_rect(button).has_point(point):
 			return str(uid)
 	return ""
 

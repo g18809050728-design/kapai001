@@ -86,19 +86,19 @@ func copy() -> RunState:
 
 
 func copy_for_write() -> RunState:
-	var result := RunState.new(to_dictionary())
-	result.nodes.clear()
-	for node in nodes:
-		result.nodes.append(node.copy_for_write())
-	result.pending_reward = (
-		pending_reward.copy_for_write() if pending_reward is Object else result.pending_reward
-	)
-	result.settlement = settlement.copy_for_write() if settlement is Object else result.settlement
+	var result := RunState.new(_values(false))
 	result.coop_used_services = coop_used_services.duplicate()
 	return result
 
 
 func to_dictionary() -> Dictionary:
+	return _values(true)
+
+
+# Copy typed nodes and offers directly. JSON-oriented encoding is needed at
+# persistence/view boundaries, but a write transaction immediately re-decodes
+# it and used to copy every node, offer and campaign dictionary twice.
+func _values(serialize: bool) -> Dictionary:
 	var data := {
 		"run_id": run_id,
 		"character_id": character_id,
@@ -110,27 +110,27 @@ func to_dictionary() -> Dictionary:
 		"vitality": vitality,
 		"max_vitality": max_vitality,
 		"next_instance_seq": next_instance_seq,
-		"cards": cards.duplicate(true),
-		"relics": relics.duplicate(true),
-		"career": career.duplicate(true),
-		"nodes": nodes.map(func(node): return node.to_dictionary()),
+		"cards": cards.duplicate(true) if serialize else cards,
+		"relics": relics.duplicate(true) if serialize else relics,
+		"career": career.duplicate(true) if serialize else career,
+		"nodes": nodes.map(func(node): return node.to_dictionary()) if serialize else nodes,
 		"current_node_id": current_node_id,
-		"node_path": node_path.duplicate(),
+		"node_path": node_path.duplicate() if serialize else node_path,
 		"pending_reward":
-		pending_reward.to_dictionary() if pending_reward is Object else pending_reward,
-		"settlement": settlement.to_dictionary() if settlement is Object else settlement,
-		"seen_event_ids": seen_event_ids.duplicate(),
-		"settled_battle_ids": settled_battle_ids.duplicate(),
+		pending_reward.to_dictionary() if serialize and pending_reward is Object else pending_reward,
+		"settlement": settlement.to_dictionary() if serialize and settlement is Object else settlement,
+		"seen_event_ids": seen_event_ids.duplicate() if serialize else seen_event_ids,
+		"settled_battle_ids": settled_battle_ids.duplicate() if serialize else settled_battle_ids,
 		"removals_used": removals_used,
 		"career_direction": career_direction,
 		"active_battle_id": active_battle_id,
 		"active_encounter_id": active_encounter_id,
 		"outcome": outcome,
 		"awaiting_ending": awaiting_ending,
-		"ending_draft": ending_draft.duplicate(true),
+		"ending_draft": ending_draft.duplicate(true) if serialize else ending_draft,
 	}
 	if not campaign.is_empty():
-		data["campaign"] = campaign.duplicate(true)
+		data["campaign"] = campaign.duplicate(true) if serialize else campaign
 	if relic_capacity_version != 1:
 		data["relic_capacity_version"] = relic_capacity_version
 	return data

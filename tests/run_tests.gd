@@ -2,6 +2,11 @@ extends SceneTree
 
 
 func _initialize() -> void:
+	# The production Boss check inspects visible Controls in the live tree.
+	_run.call_deferred()
+
+
+func _run() -> void:
 	if OS.get_cmdline_user_args().has("--force-failure"):
 		push_error("Forced failure probe")
 		quit(1)

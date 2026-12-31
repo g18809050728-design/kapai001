@@ -1,5 +1,15 @@
 # 《交大四年：DDL战争》设计与实施入口
 
+文档索引与最终答辩 PPT 选材建议见 [/opt/kapai001/docs/index.md](docs/index.md)。
+
+项目问答收录了游戏介绍、BUG 修改记录、核心玩法、联机更新与多端适配，见 [/opt/kapai001/truthofppt.md](truthofppt.md)。
+
+最终答辩增强版含 18 页正讲和 3 页备答。演示稿 [/opt/kapai001/docs/交大四年_最终答辩_增强版.pptx](docs/交大四年_最终答辩_增强版.pptx) 按 8 分钟安排备注，常规放映隐藏备答页。完整预览见 [/opt/kapai001/docs/交大四年_最终答辩_增强版.pdf](docs/交大四年_最终答辩_增强版.pdf)。
+
+最终答辩图文版（15 页，8 分钟）含演讲备注的 [/opt/kapai001/docs/交大四年_最终答辩_图文版.pptx](docs/交大四年_最终答辩_图文版.pptx) 与放映备份 [/opt/kapai001/docs/交大四年_最终答辩_图文版.pdf](docs/交大四年_最终答辩_图文版.pdf)。
+
+8 分钟答辩演示稿 [/opt/kapai001/docs/交大四年_8分钟答辩.pptx](docs/交大四年_8分钟答辩.pptx) 和逐页讲稿 [/opt/kapai001/docs/交大四年_8分钟答辩.docx](docs/交大四年_8分钟答辩.docx)。
+
 2026-12-11 多血条序号简化（§0.20.117 / UIR-107）：按用户要求移除额外分段条，仅在敌怪名称行显示 `1/3` → `2/3` → `3/3`。已发布 `20261211-health-phase-index`，保留上一版 `20261211-p03-target-requirements`；其他包内 2,574 项资源字节一致，API/数据库未变。原生单人 317 项、短横屏联机 270 项、成品 26 项通过，公网 13 分片核验通过。[/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md](/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md)。
 
 2026-12-11 多血条与结算返回（§0.20.115 / UIR-106）：单人/联机分段显示剩余与总血条；单人结算固定同排返回，联机结算可直接回大厅；账号支持中文等 Unicode 名称与至少 6 位密码。公网 Web 与两项 API 已发布 `20261211-battle-return-signup`，数据库 `0013_unicode_usernames`。最终原生单人 245、联机桌面 247、短横屏 264 项通过，公网 13 分片与双账号重连结算核对通过。浏览器已验证真实账号表单，完整游戏浏览器/自然四年和实体手机出口保留。记录：[/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md](/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md)。
@@ -157,6 +167,11 @@
 主程序已发布到 `https://47.93.245.237/`，提供账号与游客登录。启动方式及管理员信息见[程序启动指南](docs/程序启动指南.md)。
 
 实训项目列表和详情页的文案、试玩链接与视觉提示词见[实训项目展示材料](docs/交大四年_DDL战争_实训项目展示材料.md)。
+
+面向首次接触游戏的听众，项目介绍讲稿从首战的两种打法讲到地图算法、联机结算、运营与测试。页脚标有对应的演示文稿页码。
+
+- Word 版 [/opt/kapai001/docs/交大四年DDL战争_项目介绍讲稿.docx](docs/交大四年DDL战争_项目介绍讲稿.docx)
+- PDF 版 [/opt/kapai001/docs/交大四年DDL战争_项目介绍讲稿.pdf](docs/交大四年DDL战争_项目介绍讲稿.pdf)
 
 使用 Godot `4.7.2.stable`（本机版本串 `4.7.2.stable.official.ed1daf0bf`）。2026-11-01 的实测记录使用 `D:\Godot\Godot_v4.7.2-stable_win64_console.exe`；2026-11-03 本机当前可运行路径为 `D:\chrome\godot\Godot_v4.7.2-stable_win64_console.exe`。`tools/verify_*.ps1` 的内置搜索路径仍为 `F:\GoDot`、`D:\Godot`、`C:\Godot` 与 `godot` 命令；在本机用 `GODOT_BIN` 或 `-GodotPath` 显式指定当前路径。
 

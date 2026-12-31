@@ -9,11 +9,14 @@ from threading import RLock
 from time import monotonic, time_ns
 from uuid import uuid4
 
+from sqlalchemy import text
+
 from kapai.db import execute, one
 
 MAX_FRAME = 4 * 1024 * 1024
 CHECKPOINT_INTERVAL = 32
 CHECKPOINT_STATES = {"suspended", "settled", "closed"}
+INSERT_JOURNAL = text("INSERT INTO coop_journal VALUES (:room,:seq,:operation,:receipt)")
 PROJECT = Path(__file__).resolve().parents[2]
 
 
@@ -27,6 +30,16 @@ def canonical(value):
 
 def timestamp():
     return time_ns() // 1_000_000
+
+
+def allocate_match():
+    return {
+        "match_id": str(uuid4()),
+        "random_targets": True,
+        "end_action_version": 2,
+        "relic_capacity_version": 2,
+        "seed": str(int.from_bytes(os.urandom(8), "big", signed=True)),
+    }
 
 
 class Worker:
@@ -148,13 +161,7 @@ class Worker:
         if kind == "submit":
             operation["report_replay"] = True
             if operation["command"]["action"] == "lobby.start":
-                operation["start"] = {
-                    "match_id": str(uuid4()),
-                    "random_targets": True,
-                    "end_action_version": 2,
-                    "relic_capacity_version": 2,
-                    "seed": str(int.from_bytes(os.urandom(8), "big", signed=True)),
-                }
+                operation["start"] = allocate_match()
         with self.lock:
             receipt = self._call({**operation, "include_lifecycle": True})
             lifecycle = receipt.pop("_lifecycle", None)
@@ -165,11 +172,20 @@ class Worker:
             sequence = previous_cursor + 1
             self.cursors[room_id] = sequence
         db.info["coop_changed"] = True
-        execute(db, "INSERT INTO coop_journal VALUES (:room,:seq,:operation,:receipt)",
-                room=room_id, seq=sequence, operation=canonical(operation), receipt=canonical(receipt))
+        record = {"room": room_id, "seq": sequence, "operation": canonical(operation), "receipt": canonical(receipt)}
+        journal = room.get("journal_writes")
+        if journal is None:
+            db.execute(INSERT_JOURNAL, record)
+        else:
+            journal.append(record)
         room["journal_seq"] = sequence
         room["lifecycle"] = lifecycle
         return receipt
+
+    def flush_journal(self, db, room):
+        records = room.pop("journal_writes", [])
+        if records:
+            db.execute(INSERT_JOURNAL, records)
 
     def checkpoint(self, db, room):
         """Persist the journal head and lifecycle together after inserting journal entries."""

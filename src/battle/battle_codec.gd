@@ -289,7 +289,7 @@ static func _validate_structure(data: Dictionary) -> Array[String]:
 static func _validate_task_content(
 	task: Dictionary, encounter: Dictionary, catalog: ContentDB, issues: Array[String]
 ) -> void:
-	if not encounter.members.has(task.definition_id):
+	if not _encounter_task_ids(encounter, catalog).has(str(task.definition_id)):
 		issues.append("battle task is not a member of encounter")
 	var definition: Dictionary = catalog.get_definition("task", task.definition_id).data
 	var phase: Dictionary = {}
@@ -306,6 +306,32 @@ static func _validate_task_content(
 		issues.append("battle intent cursor is outside the phase")
 	elif task.intent_snapshot != intents[task.intent_cursor]:
 		issues.append("battle frozen intent disagrees with cursor")
+
+
+static func _encounter_task_ids(encounter: Dictionary, catalog: ContentDB) -> Array[String]:
+	# Spawned and transformed tasks need not be initial encounter members.
+	# Follow only authored references, retaining the encounter boundary on load.
+	var allowed: Array[String] = []
+	var pending: Array = encounter.members.duplicate()
+	while not pending.is_empty():
+		var id := str(pending.pop_back())
+		if id.is_empty() or allowed.has(id):
+			continue
+		var loaded := catalog.get_definition("task", id)
+		if not loaded.ok:
+			continue
+		allowed.append(id)
+		var definition: Dictionary = loaded.data
+		for effect: Dictionary in definition.get("on_complete_effects", []):
+			if effect.get("op") == "summon_task":
+				pending.append(str(effect.get("task", "")))
+		for phase: Dictionary in definition.get("phases", []):
+			for intent: Dictionary in phase.get("intents", []):
+				for spec: Dictionary in intent.get("summon_tasks", []):
+					pending.append(str(spec.get("task", "")))
+				if intent.has("transform_task"):
+					pending.append(str(intent.transform_task.get("task", "")))
+	return allowed
 
 
 static func _validate_scene_content(

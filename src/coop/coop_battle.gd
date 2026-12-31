@@ -17,6 +17,8 @@ var _random_targets := false
 var _erosion_owners := {}
 var _pending_seat := 0
 var _outcome := {}
+# Derived per battle revision. Never serialized or copied into a write draft.
+var _hand_views := {}
 
 
 func _init(engine: BattleEngine) -> void:
@@ -427,6 +429,7 @@ func _project(seat_no: int) -> BattleState:
 
 
 func _capture(seat_no: int, state: BattleState) -> void:
+	_hand_views.clear()
 	var retired: bool = _seats[seat_no - 1].get("retired", false)
 	if retired:
 		state.player.vitality = 0
@@ -473,10 +476,10 @@ func view(seat_no: int, live: bool = true) -> Dictionary:
 			entry["relax"] = seat.player.get("relax", 0)
 			entry["statuses"] = _display_statuses(seat.statuses, str(seat.player.entity_id))
 			if number != seat_no:
-				entry["hand"] = _visible_cards(_project(number), "hand", true)
+				entry["hand"] = _teammate_hand(number)
 		teammates.append(entry)
 	var personal := {
-		"player": state.player, "hand": _visible_cards(state, "hand"), "relics": state.relics,
+		"player": state.player, "hand": _own_hand(seat_no, state), "relics": state.relics,
 		"units": state.units, "character_state": state.v3,
 		"choice": state.resolution.get("choice") if _pending_seat == seat_no and state.resolution is Dictionary else null,
 	}
@@ -521,18 +524,43 @@ func _display_statuses(statuses: Array, target: String = "") -> Array[Dictionary
 	return result
 
 
-func _visible_cards(state: BattleState, zone: String, teammate: bool = false) -> Array[Dictionary]:
+func _own_hand(seat_no: int, state: BattleState) -> Array[Dictionary]:
+	_ensure_hand_views(seat_no, state)
+	return _hand_views[seat_no].owner.duplicate(true)
+
+
+func _teammate_hand(seat_no: int) -> Array[Dictionary]:
+	if not _hand_views.has(seat_no):
+		_ensure_hand_views(seat_no, _project(seat_no))
+	return _hand_views[seat_no].teammate.duplicate(true)
+
+
+func _ensure_hand_views(seat_no: int, state: BattleState) -> void:
+	if _hand_views.has(seat_no):
+		return
+	var owner := _visible_cards(state, "hand")
+	var teammate: Array[Dictionary] = []
+	for card in owner:
+		var visible := {"definition_id": card.definition_id, "upgrade_level": card.get("upgrade_level", 0)}
+		if card.has("face"):
+			var face: Dictionary = card.face.duplicate(true)
+			face.erase("card_instance_id")
+			face.erase("origin_card_id")
+			visible.face = face
+		if card.has("effective_cost"):
+			visible.effective_cost = card.effective_cost
+			visible.effective_vitality_cost = card.effective_vitality_cost
+		teammate.append(visible)
+	_hand_views[seat_no] = {"owner": owner, "teammate": teammate}
+
+
+func _visible_cards(state: BattleState, zone: String) -> Array[Dictionary]:
 	var cards: Array[Dictionary] = []
 	for card_id: String in state.zones.get(zone, []):
-		var source: Dictionary = state.card_by_id[card_id]
-		# Teammate hands expose the current face, never the actionable instance.
-		var card := {"definition_id": source.definition_id, "upgrade_level": source.get("upgrade_level", 0)} if teammate else source.duplicate(true)
+		var card: Dictionary = state.card_by_id[card_id].duplicate(true)
 		var face := _engine.resolve_face(state, card_id)
 		var cost := _engine.calculate_cost(state, card_id)
 		if face.ok:
-			if teammate:
-				face.data.erase("card_instance_id")
-				face.data.erase("origin_card_id")
 			card.face = face.data
 		if cost.ok:
 			card.effective_cost = cost.data.cost

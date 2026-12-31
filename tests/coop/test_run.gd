@@ -2,16 +2,18 @@ extends SceneTree
 
 const MATCH_ID := "f6ac425b-5804-43e4-9332-aeb92457668f"
 const ROLES := ["P01", "P04", "P03", "P02"]
-const CoopPage = preload("res://src/ui/coop_page.gd")
 
 var _catalog: ContentDB
 var _failures: Array[String] = []
 var _checks := 0
 var _now := 1000
-var _route_page: CoopPage
+var _route_page: Control
 var _route_room: CoopLobby
 var _route_milestones := {}
 var _ui_command := {}
+var _network_moves: FileAccess
+var _network_match_id := MATCH_ID
+var _network_seats := 0
 
 
 func _initialize() -> void:
@@ -25,6 +27,24 @@ func _test() -> void:
 		quit(1)
 		return
 	_catalog = loaded.data
+	var args := OS.get_cmdline_user_args()
+	if args.size() == 4 and args[0] == "--network-route":
+		_network_seats = int(args[1])
+		_network_match_id = args[2]
+		if _network_seats not in [2, 3, 4] or not CoopProtocol.uuid(_network_match_id):
+			quit(2)
+			return
+		_network_moves = FileAccess.open(args[3], FileAccess.WRITE)
+		if _network_moves == null:
+			quit(2)
+			return
+		await _test_route(_network_seats)
+		_network_moves.close()
+		for message in _failures:
+			push_error(message)
+		print("Coop network route: %d checks, %d failures" % [_checks, _failures.size()])
+		quit(0 if _failures.is_empty() and _checks > 0 else 1)
+		return
 	_test_vote_timeout()
 	_test_tie_and_change()
 	_test_event_confirmation()
@@ -240,7 +260,7 @@ func _test_route(size: int) -> void:
 					elif kind == "relic":
 						var state := run._seats[seat - 1]
 						var candidates: Array = state.campaign.pending.candidates
-						if state.relics.size() < 3 and not candidates.is_empty():
+						if (state.relic_capacity_version == 2 or state.relics.size() < 3) and not candidates.is_empty():
 							choice.option_id = "claim"
 							choice.candidate_id = candidates[0]
 					elif kind == "service":
@@ -277,7 +297,7 @@ func _open_route_page() -> void:
 	UiStyle.web_touch = phone
 	var scale := OS.get_environment("KAPAI_TEST_TEXT_SCALE")
 	UiStyle.text_scale = scale.to_float() if not scale.is_empty() else 1.0
-	_route_page = CoopPage.new()
+	_route_page = load("res://src/ui/coop_page.gd").new()
 	_route_page.theme = UiStyle.make_theme()
 	root.add_child(_route_page)
 	_route_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -351,19 +371,19 @@ func _show_route_milestone(run: CoopRun) -> void:
 
 
 func _checkpoint_roundtrip(run: CoopRun) -> CoopRun:
-	var room := CoopLobby.new(MATCH_ID, _catalog)
+	var room := CoopLobby.new(_network_match_id, _catalog)
 	room._match = run
 	room._roster.assign(run._roster)
-	var checkpoint := CoopCheckpoint.capture(room, MATCH_ID, _catalog)
+	var checkpoint := CoopCheckpoint.capture(room, _network_match_id, _catalog)
 	var wire: Dictionary = RunCodec.normalize_numbers(JSON.parse_string(JSON.stringify(checkpoint)))
-	var restored := CoopCheckpoint.restore_room(wire, MATCH_ID, _catalog)
+	var restored := CoopCheckpoint.restore_room(wire, _network_match_id, _catalog)
 	_check(restored.ok, "checkpoint restores %s year %d: %s" % [
 		run.phase, run._seats[0].term, "" if restored.ok else JSON.stringify(restored.error.to_dictionary()),
 	])
 	if not restored.ok:
 		return run
 	var recovered: CoopLobby = restored.data
-	var rebuilt := CoopCheckpoint.capture(recovered, MATCH_ID, _catalog)
+	var rebuilt := CoopCheckpoint.capture(recovered, _network_match_id, _catalog)
 	_check(rebuilt.checksum == checkpoint.checksum, "checkpoint keeps exact state and RNG")
 	return recovered._match
 
@@ -424,7 +444,10 @@ func _round(run: CoopRun) -> CoopRun:
 				continue
 			var play := _best_play(run, seat, view)
 			if play.is_empty():
-				run = _submit(run, seat, "battle.action", common.merged({"type": "end_turn"}))
+				var end := {"type": "end_turn"}
+				if _network_moves != null:
+					end["confirm_round_end"] = true
+				run = _submit(run, seat, "battle.action", common.merged(end))
 				break
 			var previous := run
 			run = _submit(run, seat, "battle.action", common.merged(play))
@@ -475,7 +498,8 @@ func _start(size: int) -> CoopRun:
 	roles.assign(ROLES.slice(0, size))
 	var roster: Array[int] = []
 	roster.assign(range(1, size + 1))
-	var started := CoopRun.start(_catalog, MATCH_ID, "42", roles, roster)
+	var capability := 2 if _network_moves != null else 1
+	var started := CoopRun.start(_catalog, _network_match_id, "42", roles, roster, true, capability, capability)
 	_check(started.ok, "start %d real roles" % size)
 	return started.data if started.ok else null
 
@@ -483,6 +507,10 @@ func _start(size: int) -> CoopRun:
 func _submit(run: CoopRun, seat: int, action: String, payload: Dictionary) -> CoopRun:
 	_now += 1
 	var applied := run.submit(seat, action, payload, _now)
+	if applied.ok and _network_moves != null:
+		var offer := str(run._seats[seat - 1].campaign.pending.get("kind", "")) if action in ["campaign.vote", "campaign.confirm"] else ""
+		_network_moves.store_line(JSON.stringify({"seat": seat, "action": action, "payload": payload,
+			"year": run._seats[seat - 1].term, "phase": run.phase_id, "next_phase": applied.data.phase_id, "offer": offer}))
 	_check(applied.ok, "%s %s seat %d %s" % [
 		run.phase_id, action, seat, "" if applied.ok else JSON.stringify(applied.error.to_dictionary()),
 	])

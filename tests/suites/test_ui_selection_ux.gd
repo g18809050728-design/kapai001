@@ -50,6 +50,7 @@ func _test_turn() -> void:
 	_key(shell.get_viewport(), KEY_E)
 	for index in 6:
 		_click(shell.get_viewport(), point, index == 0, index % 2 == 1)
+	var input_interval_end := page._end_turn_after_ms
 	var after := shell.session.get_test_view()
 	_check(int(after.battle.round_index) == initial_round + 1 and int(after.test.revision) == int(before.test.revision) + 1, "mouse double-click, repeated touch and E cannot submit the next turn")
 	page.animation_enabled = true
@@ -57,10 +58,17 @@ func _test_turn() -> void:
 	page.consume_events([{"type": "phase_changed", "data": {"phase": "enemy_pressure"}}, {"type": "phase_changed", "data": {"phase": "draw"}}], "guard-presentation-fixture", 1)
 	page._animator.speed_scale = 0.05
 	await _capture("turn-resolving")
-	await shell.get_tree().create_timer((BattleScreen.END_TURN_INTERVAL_MS + 100) / 1000.0).timeout
+	# The turn gate uses monotonic time, whereas SceneTreeTimer advances with
+	# frame delta. Use the actual input deadline to test the two gates separately.
+	var test_deadline := Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < input_interval_end and Time.get_ticks_msec() < test_deadline:
+		await shell.get_tree().process_frame
+	_check(input_interval_end > 0 and Time.get_ticks_msec() >= input_interval_end, "the input interval expires before testing the presentation gate")
 	_check(page.button_disabled("battle:end_turn") and page._buttons["battle:end_turn"].text == "回合结算中", "presentation keeps the gate closed after the input interval")
 	page.animation_enabled = false
-	await _frames()
+	test_deadline = Time.get_ticks_msec() + 3000
+	while page.button_disabled("battle:end_turn") and Time.get_ticks_msec() < test_deadline:
+		await shell.get_tree().process_frame
 	_check(not page.button_disabled("battle:end_turn"), "turn control becomes available after the input settles")
 	_key(shell.get_viewport(), KEY_E)
 	_check(int(shell.session.get_test_view().battle.round_index) == initial_round + 2, "subsequent deliberate E still works")

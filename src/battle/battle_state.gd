@@ -164,7 +164,7 @@ func validate(unit_slots: int = 2147483647) -> Array[String]:
 			issues.append("battle task resources invalid")
 		if (
 			int(task.get("eligible_round", 0)) < 1
-			or int(task.get("eligible_round", 0)) > round_index
+			or int(task.get("eligible_round", 0)) > round_index + 1
 		):
 			issues.append("battle task eligible round invalid")
 		_validate_source_order(id, int(task.get("entered_order", 0)), issues)

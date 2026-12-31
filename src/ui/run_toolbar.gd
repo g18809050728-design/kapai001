@@ -97,6 +97,31 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 		MobileScroll.prepare_node(button)
 		if not entry.is_empty():
 			_relic_buttons[str(entry.get("definition_id", ""))] = button
+	if not str(options.get("page_title", "")).is_empty():
+		equipment_scroll.size_flags_stretch_ratio = .45
+		var heading := VBoxContainer.new()
+		heading.name = "TopPageHeading"
+		heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		heading.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		heading.custom_minimum_size.x = 148 if UiStyle.web_touch else 260
+		heading.add_theme_constant_override("separation", 0)
+		row.add_child(heading)
+		var title := _label(heading, str(options.page_title), 18 if UiStyle.web_touch else 22)
+		title.name = "TopPageTitle"
+		title.add_theme_font_override("font", UiStyle.title_font())
+		var has_summary := not str(options.get("page_summary", "")).is_empty()
+		title.add_theme_font_size_override("font_size", roundi((16 if has_summary else (18 if UiStyle.web_touch else 22)) * minf(UiStyle.text_scale, 1.16 if has_summary else 1.25)))
+		title.add_theme_constant_override("line_spacing", 0)
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var summary_text := str(options.get("page_summary", ""))
+		if not summary_text.is_empty():
+			var summary := _label(heading, summary_text, 11 if UiStyle.web_touch else 13, Color("d0d6c8"))
+			summary.name = "TopPageSummary"
+			summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			summary.add_theme_font_override("font", UiStyle.touch_reading_font())
+			summary.add_theme_constant_override("line_spacing", -3)
+			summary.add_theme_font_size_override("font_size", roundi((11 if UiStyle.web_touch else 13) * minf(UiStyle.text_scale, 1.16)))
+			summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var journey := _label(row, str(options.get("journey", "")), 15, Color("d0d6c8"))
 	journey.name = "TopJourney"
 	journey.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -105,6 +130,7 @@ func configure(owner: UiPage, options: Dictionary) -> void:
 	journey.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	journey.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	journey.tooltip_text = journey.text
+	journey.visible = not bool(options.get("hide_journey", false))
 	if UiStyle.web_touch and battle_hud:
 		journey.name = "TurnDdlValue"
 		journey.text = ("R%s · DDL%s" if page.size.x < 700 else "第 %s 回合    DDL %s") % [page.view.get("round_index", 0), page.view.get("ddl", 0)]

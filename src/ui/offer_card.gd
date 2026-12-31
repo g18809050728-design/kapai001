@@ -2,6 +2,10 @@ class_name UiOfferCard
 extends Button
 
 signal inspect_requested(card: UiOfferCard, immediate: bool)
+signal hold_inspect_requested(card: UiOfferCard)
+
+const HOLD_SECONDS := 0.5
+const TOUCH_SLOP := 9.0
 
 var definition_id := ""
 var detail: Dictionary = {}
@@ -13,6 +17,122 @@ var _base_height := 0.0
 var _caption: Label
 var _relic := false
 var _highlighted := false
+var _touch_index := -1
+var _hold_tracking := false
+var _hold_origin := Vector2.ZERO
+var _hold_elapsed := 0.0
+var _hold_moved := false
+var _hold_inspected := false
+var _hold_canceled := false
+var _hold_mouse_device := 0
+var _hold_mouse_down := false
+var _suppress_mouse_release := false
+var _guard_mouse_release := false
+var _release_activation_blocked := false
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not UiStyle.web_touch or disabled or get_meta("tap_only", false) or not hold_inspect_requested.has_connections():
+		return
+	if event is InputEventScreenTouch and event.pressed and (_touch_index < 0 or event.index == _touch_index):
+		if not _hold_tracking or _hold_moved:
+			_begin_hold(get_global_transform_with_canvas() * event.position)
+		_touch_index = event.index
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and (not _hold_tracking or _hold_moved):
+		_begin_hold(get_global_transform_with_canvas() * event.position)
+		_hold_mouse_device = event.device
+		_hold_mouse_down = true
+	# Keep presses and drags available to the native ScrollContainer.
+
+
+func _begin_hold(point: Vector2) -> void:
+	_hold_tracking = true
+	_hold_origin = point
+	_hold_elapsed = 0.0
+	_hold_moved = false
+	_hold_inspected = false
+	_hold_canceled = false
+	_hold_mouse_down = false
+	_suppress_mouse_release = false
+	_guard_mouse_release = false
+	_release_activation_blocked = false
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and _guard_mouse_release and event.device == _hold_mouse_device:
+		_guard_mouse_release = false
+		_block_release_activation()
+		var consume := _suppress_mouse_release
+		_suppress_mouse_release = false
+		_hold_mouse_down = false
+		if consume:
+			get_viewport().set_input_as_handled()
+		return
+	if not _hold_tracking:
+		return
+	if event is InputEventScreenDrag and event.index == _touch_index:
+		_track_hold(event.position)
+	elif event is InputEventMouseMotion and _touch_index < 0 and event.device == _hold_mouse_device:
+		_track_hold(event.position)
+	elif event is InputEventScreenTouch and event.index == _touch_index and not event.pressed:
+		_finish_hold(event.position, event.canceled, true)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and event.device == _hold_mouse_device:
+		_hold_mouse_down = false
+		_track_hold(event.position)
+		if _hold_moved or _hold_inspected or _hold_canceled or event.canceled:
+			_block_release_activation()
+		# Godot may deliver the emulated release before the matching screen touch.
+		if _touch_index < 0:
+			_finish_hold(event.position, event.canceled, false)
+		elif _hold_inspected or _hold_canceled:
+			get_viewport().set_input_as_handled()
+
+
+func _track_hold(point: Vector2) -> void:
+	_hold_moved = _hold_moved or point.distance_squared_to(_hold_origin) >= TOUCH_SLOP * TOUCH_SLOP
+
+
+func _finish_hold(point: Vector2, canceled: bool, native_touch: bool) -> void:
+	_track_hold(point)
+	# Native scrolling needs its release to finish the drag and apply inertia.
+	# Guard card activation separately without swallowing that scroll release.
+	var suppress := _hold_inspected or _hold_canceled
+	_hold_moved = _hold_moved or canceled
+	if _hold_moved or suppress:
+		_block_release_activation()
+		_guard_mouse_release = native_touch and _hold_mouse_down
+	_hold_tracking = false
+	_touch_index = -1
+	if suppress:
+		_suppress_mouse_release = native_touch and _hold_mouse_down
+		get_viewport().set_input_as_handled()
+
+
+func _block_release_activation() -> void:
+	_release_activation_blocked = true
+	set_deferred("_release_activation_blocked", false)
+
+
+func allows_activation() -> bool:
+	return not _release_activation_blocked
+
+
+func _process(delta: float) -> void:
+	if not _hold_tracking or _hold_moved or _hold_inspected:
+		return
+	if not UiStyle.web_touch or disabled or not is_visible_in_tree() or not get_global_rect().has_point(_hold_origin):
+		_hold_moved = true
+		return
+	_hold_elapsed += delta
+	if _hold_elapsed >= HOLD_SECONDS:
+		_hold_inspected = true
+		hold_inspect_requested.emit(self)
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT] and _hold_tracking:
+		_hold_moved = true
+		_hold_canceled = true
 
 
 func configure(id: String, data: Dictionary, caption: String, picked: bool, relic: bool = false, compact: bool = false) -> void:

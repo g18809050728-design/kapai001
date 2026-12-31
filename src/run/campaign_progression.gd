@@ -39,9 +39,10 @@ static func ensure_year(run: RunState, annual_maps: Dictionary = {}) -> GameResu
 	if not annual_maps.has(seed):
 		var generator: GDScript = load("res://src/run/annual_map_generator.gd")
 		var generated: Dictionary = generator.generate(run.term, seed, profile, version)
-		var issues: Array[String] = generator.validate(generated)
-		if not issues.is_empty():
-			return GameResult.failure(ApiError.new(GameConstants.ERROR_CONTENT_INVALID, "run.map.generation_invalid", {"issues": issues}))
+		# Each supported generator validates its output and returns an empty
+		# dictionary on failure. Save decoding still validates stored maps.
+		if generated.is_empty():
+			return _error("run.map.generation_invalid")
 		annual_maps[seed] = generated
 	var map: Dictionary = annual_maps[seed]
 	run.campaign.years.append(map.duplicate(true))

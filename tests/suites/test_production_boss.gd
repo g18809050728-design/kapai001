@@ -57,13 +57,20 @@ func run() -> Array[String]:
 			var page := BattleScreen.new()
 			(Engine.get_main_loop() as SceneTree).root.add_child(page)
 			page.render(view.battle)
+			# UIR-107 puts the health-bar ordinal on the visible enemy name.
+			var suffix := str(task.task_id).validate_node_name()
+			var title := page.find_child("TaskTitle_" + suffix, true, false) as Label
+			var meter := page.find_child("TaskWorkValue_" + suffix, true, false) as Label
 			_check(
-				_contains_text(page, "第 %s / 3 阶段" % task.phase_index),
-				"battlefield visibly shows phase count"
+				is_instance_valid(title) and title.is_visible_in_tree()
+				and title.text == "%d/3  %s" % [task.phase_index, UiStyle.label(str(task.definition_id))],
+				"battlefield shows the current phase count on the boss name"
 			)
 			_check(
-				_contains_text(page, "最终阶段" if int(task.phase_index) == 3 else "完成后进入下一阶段"),
-				"battlefield explains phase transition"
+				is_instance_valid(title) and title.accessibility_description == "第 %d 条血条，共 3 条" % task.phase_index
+				and is_instance_valid(meter) and meter.is_visible_in_tree()
+				and meter.text.get_slice("·", 0).replace(" ", "") == "%s/%s" % [task.work_remaining, task.work_max],
+				"the phase ordinal and current health bar describe the same boss"
 			)
 			page.free()
 			var before := SnapshotCodec.encode_session(session._state, session._catalog.get_info())
@@ -149,12 +156,3 @@ func _submit(session: GameSession, type: StringName, payload: Dictionary) -> Act
 func _check(condition: bool, label: String) -> void:
 	if not condition:
 		_failures.append("production boss: " + label)
-
-
-func _contains_text(node: Node, fragment: String) -> bool:
-	if node is Label and fragment in node.text:
-		return true
-	for child in node.get_children():
-		if _contains_text(child, fragment):
-			return true
-	return false

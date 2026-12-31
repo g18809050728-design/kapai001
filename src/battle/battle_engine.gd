@@ -443,14 +443,13 @@ func _has_effect(face: Dictionary, op: String) -> bool:
 	return false
 
 
+# Waiting to act does not make a living task immune to player effects.
 func _target_candidates(state: BattleState, target: String, respect_taunt: bool = true) -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
 	if target == "task":
 		var has_taunt := respect_taunt and _has_taunting_task(state)
 		for task: Dictionary in state.tasks:
 			if int(task.get("work_remaining", 0)) <= 0:
-				continue
-			if int(task.get("eligible_round", 1)) > state.round_index:
 				continue
 			if has_taunt and not _task_has_taunt(state, str(task.get("task_id", ""))):
 				continue
@@ -739,7 +738,7 @@ func _start_card_resolution(
 		for task: Dictionary in state.tasks:
 			var task_id := str(task.get("task_id", ""))
 			if (
-				int(task.get("eligible_round", 1)) <= state.round_index
+				int(task.get("work_remaining", 0)) > 0
 				and not target_ids.has(task_id)
 			):
 				target_ids.append(task_id)
@@ -995,9 +994,9 @@ func _finish_player_action(
 			var task_index := _task_index(state, task_id)
 			if (
 				task_index < 0
-				or int(state.tasks[task_index].get("eligible_round", 1)) > state.round_index
+				or int(state.tasks[task_index].get("work_remaining", 0)) <= 0
 			):
-				task_id = _first_eligible_task(state)
+				task_id = _first_targetable_task(state)
 				task_index = _task_index(state, task_id)
 			if task_index >= 0:
 				var task: Dictionary = state.tasks[task_index]
@@ -2662,7 +2661,7 @@ func _v3_effect_target_ids(state: BattleState, effect: Dictionary) -> Array[Stri
 			result.append(str(task.get("task_id", "")))
 		return result
 	if str(effect.get("target", "")) == "earliest_task":
-		var earliest := _first_eligible_task(state)
+		var earliest := _first_targetable_task(state)
 		if not earliest.is_empty():
 			result.append(earliest)
 		return result
@@ -2679,7 +2678,7 @@ func _v3_effect_target_ids(state: BattleState, effect: Dictionary) -> Array[Stri
 	for target_id in state.resolution.get("target_ids", []):
 		result.append(str(target_id))
 	if result.is_empty():
-		var fallback := _first_eligible_task(state)
+		var fallback := _first_targetable_task(state)
 		if not fallback.is_empty():
 			result.append(fallback)
 	return result
@@ -3236,8 +3235,6 @@ func _has_taunting_task(state: BattleState) -> bool:
 	for task: Dictionary in state.tasks:
 		if int(task.get("work_remaining", 0)) <= 0:
 			continue
-		if int(task.get("eligible_round", 1)) > state.round_index:
-			continue
 		if _task_has_taunt(state, str(task.get("task_id", ""))):
 			return true
 	return false
@@ -3268,7 +3265,7 @@ func _apply_completion(
 	elif bool(resolution.get("all_tasks", false)):
 		targets = resolution.get("locked_target_ids", []).duplicate()
 	elif targets.is_empty():
-		var fallback := _first_eligible_task(state)
+		var fallback := _first_targetable_task(state)
 		if not fallback.is_empty():
 			targets = [fallback]
 	var requested: int = maxi(0, int(effect.get("amount", 0)))
@@ -4415,12 +4412,9 @@ func _status_stacks(state: BattleState, status_id: String, target: String) -> in
 	return int(state.statuses[index].get("stacks", 0)) if index >= 0 else 0
 
 
-func _first_eligible_task(state: BattleState) -> String:
+func _first_targetable_task(state: BattleState) -> String:
 	for task: Dictionary in state.tasks:
-		if (
-			int(task.get("work_remaining", 0)) > 0
-			and int(task.get("eligible_round", 1)) <= state.round_index
-		):
+		if int(task.get("work_remaining", 0)) > 0:
 			return str(task.get("task_id", ""))
 	return ""
 
@@ -4539,7 +4533,7 @@ func _rx_area_primary_rule(state: BattleState, face: Dictionary, quote: Dictiona
 	if face.id == "R3-P03-29" and int(quote.base) >= 2 and int(quote.cost) > 0 and BattleRelicRoster.available(state, "RX-P03-12"):
 		for task: Dictionary in state.tasks:
 			var id := str(task.task_id)
-			if int(task.eligible_round) <= state.round_index and _status_stacks(state, "weakness", id) > 0 and _v3_debuff_kinds(state, id).size() >= 3:
+			if int(task.get("work_remaining", 0)) > 0 and _status_stacks(state, "weakness", id) > 0 and _v3_debuff_kinds(state, id).size() >= 3:
 				return "RX-P03-12"
 	if face.id == "R3-P04-40" and BattleRelicRoster.available(state, "RX-P04-14") and state.units.is_empty() and _v3_synergy(state) >= 2:
 		return "RX-P04-14"
@@ -5048,7 +5042,7 @@ func _v3_ability_targets(
 			result.append(str(task.get("task_id", "")))
 		return result
 	if target == "earliest_task":
-		var earliest := _first_eligible_task(state)
+		var earliest := _first_targetable_task(state)
 		if not earliest.is_empty():
 			result.append(earliest)
 		return result
@@ -5056,7 +5050,7 @@ func _v3_ability_targets(
 	if not context_target.is_empty():
 		result.append(context_target)
 		return result
-	var fallback := _first_eligible_task(state)
+	var fallback := _first_targetable_task(state)
 	if not fallback.is_empty():
 		result.append(fallback)
 	return result
@@ -5620,9 +5614,9 @@ func _v3_unit_action(
 		var task_index := _task_index(state, task_id)
 		if (
 			task_index < 0
-			or int(state.tasks[task_index].get("eligible_round", 1)) > state.round_index
+			or int(state.tasks[task_index].get("work_remaining", 0)) <= 0
 		):
-			task_id = _first_eligible_task(state)
+			task_id = _first_targetable_task(state)
 			task_index = _task_index(state, task_id)
 		if task_index >= 0:
 			var task: Dictionary = state.tasks[task_index]

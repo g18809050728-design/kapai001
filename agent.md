@@ -1,5 +1,21 @@
 # Agent 工作约定
 
+2026-12-24 请在index.md里查阅项目信息
+
+2026-12-13 获取卡牌长按（§0.20.126 / UIR-115）：手机共享候选约 0.5 秒长按打开原卡牌介绍，松手不误选/领取，滑动仍交回原生滚动。已发布 `20261213-acquire-card-hold`，保留 `20261212-shop-relic-detail`；无头 485 项、原生分批 379/125 项、成品 169 项与读卡/拖牌/战斗待选回归通过，19 个公网资源含 12 分片一致。原生早期长批中断日志保留，未据此记通过。规则/API/数据库/存档不变；完整浏览器和实体手机出口保留。[/opt/kapai001/artifacts/verification/acquire-card-hold-20261213/README.md](/opt/kapai001/artifacts/verification/acquire-card-hold-20261213/README.md)。
+
+
+2026-12-12 手机商店饰品详情（§0.20.125 / UIR-114）：饰品商品页改用可点击紧凑共享牌面，打开与商店卡牌相同的居中 CardIntroduction、遮罩、效果/词条阅读和关闭返回。保留真实价格、购买确认与库存语义。已发布 `20261212-shop-relic-detail`，保留 `20261212-waiting-targets`；最终界面 321 项、原生快速 35 项、成品 81 项及读卡 707 项通过，19 个公网资源含 12 分片一致。短横屏大字号旧卡牌商品溢出已用上一版成品对照，未据首轮原生矩阵标整套通过；规则/API/数据库/存档及浏览器/实体手机出口保持。[/opt/kapai001/artifacts/verification/shop-relic-detail-20261212/README.md](/opt/kapai001/artifacts/verification/shop-relic-detail-20261212/README.md)。
+
+
+2026-12-12 新召唤怪可攻击（§0.20.124 / UIR-113）：修复 N23 完成后 N22「自我介绍」因下一轮行动而不能被单体/群体/伙伴命中的问题，并修正下一轮任务与合法召唤任务的保存/解码校验。已发布单人 Web `20261212-waiting-targets`，保留 `20261212-solo-touch-drag`；规则专项 221 项、原生/成品各 236 项、拖牌 272 项及保存/条件回归通过，19 个公网资源含 12 分片一致。完整规则仅余旧版成品也重现的 6 项 Boss 文本断言，未标全套通过。数值/内容/字段/API/数据库及合作生产规则保持；浏览器与实体手机出口保留。[/opt/kapai001/artifacts/verification/waiting-targets-20261212/README.md](/opt/kapai001/artifacts/verification/waiting-targets-20261212/README.md)。
+
+
+2026-12-12 单人手机拖牌（§0.20.123 / UIR-112）：修复触点移动清空选牌和手机瞄准线缺失；按住拖向目标后松手一次出牌，长按读卡后仍可继续拖动，横滑、拖回/取消及候选滚动保持。已发布 `20261212-solo-touch-drag`，保留 `20261212-selection-space`；全尺寸无头/原生各 272 项、最终命中查询原生/成品各 48 项、707 项读卡与 879 项手机布局通过，19 个公网资源/12 分片一致。规则/API/数据库/存档不变；浏览器启动崩溃和实体手机出口保留。[/opt/kapai001/artifacts/verification/solo-touch-drag-20261212/README.md](/opt/kapai001/artifacts/verification/solo-touch-drag-20261212/README.md)。
+
+
+2026-12-12 奖励与方向空间（§0.20.122 / UIR-111）：三类页面标题/摘要移入顶栏，删除标注空态提示、方向页学年名和选定类别横栏，底栏单排，扩展完整卡牌区。已发布 `20261212-selection-space`，上一版 `20261212-mobile-rooms-38b4d15` 保留；原生 951 项、成品 78 项与相关回归通过，12 分片核验一致。API/数据库/存档不变；浏览器与实体手机出口保留。[/opt/kapai001/artifacts/verification/selection-space-20261212/README.md](/opt/kapai001/artifacts/verification/selection-space-20261212/README.md)。
+
 2026-12-11 多血条序号简化（§0.20.117 / UIR-107）：按用户要求移除额外分段条，仅在敌怪名称行显示 `1/3` → `2/3` → `3/3`。已发布 `20261211-health-phase-index`，保留上一版 `20261211-p03-target-requirements`；其他包内 2,574 项资源字节一致，API/数据库未变。原生单人 317 项、短横屏联机 270 项、成品 26 项通过，公网 13 分片核验通过。[/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md](/opt/kapai001/artifacts/verification/health-phase-index-20261211/README.md)。
 
 2026-12-11 多血条与结算返回（§0.20.115 / UIR-106）：单人/联机分段显示剩余与总血条；单人结算固定同排返回，联机结算可直接回大厅；账号支持中文等 Unicode 名称与至少 6 位密码。公网 Web 与两项 API 已发布 `20261211-battle-return-signup`，数据库 `0013_unicode_usernames`。最终原生单人 245、联机桌面 247、短横屏 264 项通过，公网 13 分片与双账号重连结算核对通过。浏览器已验证真实账号表单，完整游戏浏览器/自然四年和实体手机出口保留。记录：[/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md](/opt/kapai001/artifacts/verification/battle-return-signup-20261211/README.md)。

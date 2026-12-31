@@ -1029,10 +1029,10 @@ func _run_preview_cases(
 	_check(
 		(
 			future_task.ok
-			and future_task.data.required_selections.is_empty()
-			and _has_preview_error(future_task.data, GameConstants.ERROR_INVALID_TARGET)
+			and future_task.data.required_selections.size() == 1
+			and future_task.data.required_selections[0].candidates.size() == 1
 		),
-		"task targets are unavailable before their eligible round",
+		"living tasks remain targetable before their action round",
 		failures
 	)
 	var independent_exam_state := state.copy()

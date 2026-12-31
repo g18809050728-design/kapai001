@@ -435,14 +435,15 @@ static func _product(page: UiPage, shop_data: Dictionary, stock: Dictionary, mon
 	var name := "校园餐食" if meal else UiStyle.label(str(stock.definition_id))
 	var id := str(stock.stock_id)
 	var row := page.add_row(page.body)
+	row.set_meta("short_relic_cards", relic)
 	var width := clampf((page.size.y - 146) / 1.46, 84, 164)
-	if meal or relic:
-		var art := page.add_art(row, "campus_meal" if meal else str(stock.definition_id), Vector2(width, width))
+	if meal:
+		var art := page.add_art(row, "campus_meal", Vector2(width, width))
 		art.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	else:
 		var card := page.add_card(row, "shop:pick:" + id, str(stock.definition_id), stock.detail, name, true, func():
 			page._preview_card = page._buttons["shop:pick:" + id]
-			page._show_card_preview(true))
+			page._show_card_preview(true), relic)
 		fit_card(card, width)
 		card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var info := page.add_panel(row)

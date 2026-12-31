@@ -77,6 +77,9 @@ func render(data: Dictionary) -> void:
 		_choices.clear()
 	set_meta("view_scope", scope)
 	super.render(data)
+	if _compact_selection_page():
+		for side in ["left", "right", "top", "bottom"]:
+			body.get_parent().add_theme_constant_override("margin_" + side, 4)
 	if MobileRooms.applies(self):
 		MobileRooms.prepare(self)
 	var scene := RoomSceneView.new()
@@ -203,6 +206,9 @@ func _run_bar(_parent: Node) -> void:
 	_toolbar = UiRunToolbar.new()
 	add_child(_toolbar)
 	_toolbar.configure(self, {
+		"page_title": str(get_meta("selection_title", "")) if _compact_selection_page() else "",
+		"page_summary": str(get_meta("selection_summary", "")) if _compact_selection_page() else "",
+		"hide_journey": screen == "campaign" and view.get("campaign_offer", {}).get("kind") == "direction",
 		"vitality": view.get("vitality", 0), "max_vitality": view.get("max_vitality", 0), "money": view.get("money", 0),
 		"journey": "第%s学年" % view.get("term", 1) if UiStyle.web_touch and screen == "map" else str(view.get("year_title", "校园冒险")),
 		"relics_uid": "inspect:relics", "relics_count": _array(view.get("relics")).size(), "relics_callback": func(): _open_inspector("relics"),
@@ -219,6 +225,12 @@ func _run_bar(_parent: Node) -> void:
 			child.visible = false
 
 
+func _compact_selection_page() -> bool:
+	if screen == "reward":
+		return true
+	return screen == "campaign" and (view.get("campaign_offer", {}).get("kind") == "direction" or (view.get("campaign_offer", {}).get("kind") == "grand" and _choices.get("campaign:category", "") != "deck"))
+
+
 func _layout_regions() -> void:
 	if is_instance_valid(footer):
 		for row in footer.get_children():
@@ -229,6 +241,18 @@ func _layout_regions() -> void:
 					row.alignment = BoxContainer.ALIGNMENT_END
 					row.move_child(button,row.get_child_count()-1)
 	super._layout_regions()
+	if _compact_selection_page():
+		# The toolbar owns the heading; reserve only the actual action row below.
+		header.hide()
+		_scroll.offset_top = UiRunToolbar.HEIGHT + 4
+		for row in footer.get_children():
+			if row is HBoxContainer:
+				for button in row.get_children():
+					if button is Button:
+						UiStyle.compact_button(button, 14 if UiStyle.web_touch else 16, 72, 44)
+		footer.offset_top = -footer.get_combined_minimum_size().y - 6
+		footer.offset_bottom = -6
+		_scroll.offset_bottom = footer.offset_top - 4
 	header.offset_left = 12 if UiStyle.web_touch else 24
 	header.offset_right = -header.offset_left
 	footer.offset_left = header.offset_left
@@ -307,12 +331,13 @@ func _layout_regions() -> void:
 
 func _fit_reward_cards() -> void:
 	var available_width := size.x + _scroll.offset_right - _scroll.offset_left - 24
-	var available_height := size.y + _scroll.offset_bottom - _scroll.offset_top - 32
+	var compact := _compact_selection_page()
+	var available_height := size.y + _scroll.offset_bottom - _scroll.offset_top - (12 if compact else 32)
 	for grid in body.find_children("*", "GridContainer", true, false):
 		if not grid.get_meta("reward_cards", false):
 			continue
 		var columns := maxi(1, mini(3, grid.get_child_count()))
-		if UiStyle.narrow_touch(size):
+		if UiStyle.narrow_touch(size) and not compact:
 			columns = mini(columns, 2 if size.x >= 330 else 1)
 		grid.columns = maxi(1, columns)
 		var card_scale := 1.0 if grid.get_meta("short_relic_cards", false) else UiStyle.text_scale
@@ -321,8 +346,10 @@ func _fit_reward_cards() -> void:
 			if not card is UiOfferCard:
 				continue
 			var ratio: float = card._face_ratio()
-			var fitted_width := maxf(120, minf(width,(available_height-36*UiStyle.text_scale)/ratio))
-			card.custom_minimum_size = Vector2(fitted_width, fitted_width*ratio+36*UiStyle.text_scale)
+			var caption_height := 0.0 if compact and not card._relic else 36 * UiStyle.text_scale
+			card._caption.visible = caption_height > 0
+			var fitted_width := maxf(72 if compact else 120, minf(width, (available_height - caption_height) / ratio))
+			card.custom_minimum_size = Vector2(fitted_width, fitted_width * ratio + caption_height)
 			card._base_height = card.custom_minimum_size.y
 			card._fit_contents()
 
@@ -623,6 +650,13 @@ func tutorial_anchor(key: String) -> Rect2:
 
 
 func _bottom(text: String) -> HBoxContainer:
+	if _compact_selection_page():
+		var row := add_row(footer)
+		row.alignment = BoxContainer.ALIGNMENT_END
+		if text not in ["请选择一个候选；查看说明不会领取奖励。", "请选择对象或行动", "本次只能选择一项 · 确认前可比较"]:
+			var summary := add_text(row, text, 13, UiStyle.MUTED)
+			summary.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		return row
 	if MobileRooms.applies(self):
 		return MobileRooms.dock(self, text)
 	add_text(footer, text, 15, UiStyle.MUTED)
@@ -690,14 +724,15 @@ func _render_reward() -> void:
 	var pending: Array = _array(offer.get("items")).filter(func(item): return item.get("status", "pending") == "pending")
 	var item: Dictionary = pending[0] if not pending.is_empty() else {}
 	var relic: bool = item.get("kind", "card") == "relic"
-	reset_page("选择你的收获", "点选饰品查看效果，再确认领取" if relic else "悬停或键盘聚焦查看卡文 · 点击预选 · 底部确认领取")
-	_run_bar(header)
 	var money := int(_dict(offer.get("meta")).get("money", 0))
+	set_meta("selection_title", "选择你的收获")
+	set_meta("selection_summary", "金钱 +%d · %s奖励 ×%d" % [money, "饰品" if relic else "卡牌", pending.size()])
+	reset_page("")
+	_run_bar(header)
 	if pending.is_empty():
 		add_text(body, "奖励已处理完成。", 22)
 		return
 	var id := str(item.item_id)
-	add_text(header, "已获得金钱 %d · 待处理 %d 项 · %s" % [money, pending.size(), "饰品奖励" if relic else "卡牌奖励"], 15)
 	var grid := _grid(body)
 	grid.set_meta("reward_cards", true)
 	grid.set_meta("short_relic_cards", relic)
@@ -755,7 +790,9 @@ func _render_campaign() -> void:
 	var kind := str(offer.get("kind", ""))
 	var title := str(_dict(offer.get("node_meta")).get("title","校园服务")) if kind == "service" else str({"grand": "学年大奖励", "relic": "学年纪念饰品", "direction": "选择学习方向", "destination": "选择毕业去向", "familiar": "校园熟人"}.get(kind, "学年选择"))
 	var story_room: bool = kind in ["service", "familiar"] or (UiStyle.web_touch and kind == "grand" and _choices.get("campaign:category") == "deck")
-	reset_page("" if story_room else title, "" if story_room else "候选已固定 · 查看和返回不会消耗奖励")
+	set_meta("selection_title", title)
+	set_meta("selection_summary", "")
+	reset_page("" if story_room or _compact_selection_page() else title, "" if story_room or _compact_selection_page() else "候选已固定 · 查看和返回不会消耗奖励")
 	_run_bar(header)
 	if kind == "relic" and RelicPilot.expanded(view.get("manifest_id")):
 		_scroll.follow_focus = true
@@ -773,7 +810,7 @@ func _render_campaign() -> void:
 				add_text(panel, str(entry[2]), 17)
 				_local_button(panel, "campaign:category:" + str(entry[0]), "查看此类", "campaign:category", str(entry[0]))
 			_local_button(body, "campaign:skip", "放弃奖励 · 获得30金钱", "campaign:category", "skip")
-		elif not (UiStyle.web_touch and category == "deck"):
+		elif not _compact_selection_page() and not (UiStyle.web_touch and category == "deck"):
 			var categories := add_row(header)
 			for entry in [["cards", "获得卡牌"], ["deck", "调整牌组"], ["resources", "获得资源"], ["skip", "放弃 · +30金钱"]]:
 				_local_button(categories, "campaign:skip" if entry[0] == "skip" else "campaign:category:" + str(entry[0]), str(entry[1]), "campaign:category", str(entry[0]))

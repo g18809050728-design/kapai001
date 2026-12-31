@@ -30,9 +30,13 @@ listeners = {}
 room_locks_lock = Lock()
 room_locks = {}
 stream_locks = {}
+command_batches = {}
+active_stream_commands = {}
 signal_listeners = {}
 signal_limits = {}
 UPDATE_DELAY = 0.055
+COMMAND_BATCH_WINDOW = 0.004
+UPDATE_MAX_DEFERRAL = 0.2
 SESSION_CHECK_SECONDS = 5.0
 MAX_SEATS = 4
 room_passwords = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
@@ -261,8 +265,9 @@ def committed_view(room, user_id, base_revision=-1):
 
 
 def apply_due_alarm(db, room, user_id, now):
-    alarm = room["next_alarm"]
-    if alarm is not None and alarm <= now:
+    lifecycle = room.get("lifecycle")
+    alarm = lifecycle["alarm"] if lifecycle is not None else room["next_alarm"]
+    if alarm and alarm <= now:
         worker = worker_for(room["room_id"])
         status = worker.call({"op": "lifecycle", "room_id": room["room_id"]})
         worker.write(db, room, "tick", user_id, previous_revision=status["revision"], accepted_at_ms=now)
@@ -479,99 +484,102 @@ def read_match(match_id: UUID, request: Request):
 
 def stream_action(websocket, room_id, generation=None, message=None, disconnect_user=None, base_revision=-1, settings=None):
     with transaction(room_id) as db:
-        if disconnect_user is None:
-            user_id = session_user(db, websocket)["user_id"]
-        else:
-            user_id = disconnect_user
-        room = room_row(db, room_id)
-        if disconnect_user is not None and room["state"] == "closed":
-            return None, None
-        if generation is not None and disconnect_user is None and room["state"] == "closed":
-            return {"type": "receipt", "accepted": False, "error": "ROOM_CLOSED"}, None
-        try:
-            seat = require_member(db, room_id, user_id)
-        except HTTPException:
-            if disconnect_user is not None:
-                return None, None
-            if generation is not None:
-                return {"type": "receipt", "accepted": False, "error": "ROOM_REMOVED"}, None
-            raise
-        worker = worker_for(room_id)
-        worker.recover(db, room)
-        sequence = room["journal_seq"]
-        now = timestamp()
-        apply_due_alarm(db, room, user_id, now)
+        user_id = disconnect_user or session_user(db, websocket)["user_id"]
+        return stream_action_locked(db, room_row(db, room_id), websocket, generation, message,
+                                    disconnect_user, base_revision, settings, user_id)
+
+
+def stream_action_locked(db, room, websocket, generation, message, disconnect_user, base_revision,
+                         settings, user_id, persist=True):
+    room_id = room["room_id"]
+    if disconnect_user is not None and room["state"] == "closed":
+        return None, None
+    if generation is not None and disconnect_user is None and room["state"] == "closed":
+        return {"type": "receipt", "accepted": False, "error": "ROOM_CLOSED"}, None
+    try:
+        seat = require_member(db, room_id, user_id)
+    except HTTPException:
         if disconnect_user is not None:
-            worker.write(db, room, "detach", user_id, generation=generation)
-            if room["journal_seq"] != sequence:
-                worker.checkpoint(db, room)
             return None, None
-        if generation is None:
-            attached = worker.write(db, room, "attach", user_id)
+        if generation is not None:
+            return {"type": "receipt", "accepted": False, "error": "ROOM_REMOVED"}, None
+        raise
+    worker = worker_for(room_id)
+    worker.recover(db, room)
+    sequence = room["journal_seq"]
+    now = timestamp()
+    apply_due_alarm(db, room, user_id, now)
+    if disconnect_user is not None:
+        worker.write(db, room, "detach", user_id, generation=generation)
+        if persist and room["journal_seq"] != sequence:
             worker.checkpoint(db, room)
-            view = committed_view(room, user_id)
-            view["write_generation"] = attached["generation"]
-            return with_lobby_settings(view, room), user_id
-        if message is not None and message.get("type") == "command" and isinstance(message.get("action"), str):
-            if message["action"] == "lobby.start" and not {"end_action_v2", "unlimited_relics_v2"}.issubset(websocket.query_params.get("capabilities", "").split(",")):
-                return {"type": "receipt", "accepted": False, "error": "VERSION_MISMATCH", "command_id": message.get("command_id")}, {"revision": base_revision}
-            before_submit = room["journal_seq"]
-            receipt = worker.write(
-                db, room, "submit", user_id, generation=generation, command=message, accepted_at_ms=now,
-            )
-            action = message["action"]
-            leaving = receipt.get("accepted") and action in ("lobby.leave", "lobby.close")
-            if room["journal_seq"] != before_submit and action == "lobby.close":
-                execute(db, "DELETE FROM coop_members WHERE room_id=:room", room=room_id)
-                execute(db, "UPDATE coop_rooms SET host_seat_no=0 WHERE room_id=:room", room=room_id)
-            elif room["journal_seq"] != before_submit and action == "lobby.remove_offline":
-                execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat",
-                        room=room_id, seat=message["payload"]["seat_no"])
-            elif leaving:
-                execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat", room=room_id, seat=seat)
-                if seat == room["host_seat_no"]:
-                    execute(db, """
-                        UPDATE coop_rooms SET host_seat_no=COALESCE(
-                            (SELECT MIN(seat_no) FROM coop_members WHERE room_id=:room),0
-                        ) WHERE room_id=:room
-                    """, room=room_id)
-            if room["journal_seq"] != sequence:
-                worker.checkpoint(db, room)
-            if leaving and action == "lobby.close":
-                receipt["close_reason"] = "ROOM_CLOSED"
-            return receipt, None if leaving else {"revision": base_revision}
-        if room["state"] == "lobby" and settings != lobby_settings(room):
-            base_revision = -1
-        status = worker.call({"op": "stream_view", "room_id": room_id, "account_id": user_id,
-                              "generation": generation, "base_revision": base_revision})
-        if not status["accepted"]:
-            if room["journal_seq"] != sequence:
-                worker.checkpoint(db, room)
-            return {"type": "receipt", "command_id": (message or {}).get("command_id"), **status}, None
-        receipt = None
-        if message is not None:
-            if message.get("type") == "battle.preview":
-                receipt = worker.call({
-                    "op": "preview", "room_id": room_id, "account_id": user_id,
-                    "generation": generation, "payload": message.get("payload"),
-                })
-                receipt["type"] = "battle.preview"
-                receipt["request_id"] = message.get("request_id")
-            elif message.get("type") == "coop.signal":
-                signal_view = status["view"]
-                error = validate_signal(signal_view, message)
-                receipt = {"type": "coop.signal", "accepted": not error}
-                if error:
-                    receipt["error"] = error
-                else:
-                    receipt.update(message_id=str(uuid4()), phase_id=message["phase_id"],
-                                   seat_no=seat, kind=message["kind"], target_id=message["target_id"],
-                                   expires_at_ms=now + 3000)
-            elif message.get("type") != "snapshot":
-                receipt = {"type": "receipt", "accepted": False, "error": "INVALID_COMMAND", "revision": status["revision"]}
-        if room["journal_seq"] != sequence:
+        return None, None
+    if generation is None:
+        attached = worker.write(db, room, "attach", user_id)
+        worker.checkpoint(db, room)
+        view = committed_view(room, user_id)
+        view["write_generation"] = attached["generation"]
+        return with_lobby_settings(view, room), user_id
+    if message is not None and message.get("type") == "command" and isinstance(message.get("action"), str):
+        if message["action"] == "lobby.start" and not {"end_action_v2", "unlimited_relics_v2"}.issubset(websocket.query_params.get("capabilities", "").split(",")):
+            return {"type": "receipt", "accepted": False, "error": "VERSION_MISMATCH", "command_id": message.get("command_id")}, {"revision": base_revision}
+        before_submit = room["journal_seq"]
+        receipt = worker.write(
+            db, room, "submit", user_id, generation=generation, command=message, accepted_at_ms=now,
+        )
+        action = message["action"]
+        leaving = receipt.get("accepted") and action in ("lobby.leave", "lobby.close")
+        if room["journal_seq"] != before_submit and action == "lobby.close":
+            execute(db, "DELETE FROM coop_members WHERE room_id=:room", room=room_id)
+            execute(db, "UPDATE coop_rooms SET host_seat_no=0 WHERE room_id=:room", room=room_id)
+        elif room["journal_seq"] != before_submit and action == "lobby.remove_offline":
+            execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat",
+                    room=room_id, seat=message["payload"]["seat_no"])
+        elif leaving:
+            execute(db, "DELETE FROM coop_members WHERE room_id=:room AND seat_no=:seat", room=room_id, seat=seat)
+            if seat == room["host_seat_no"]:
+                execute(db, """
+                    UPDATE coop_rooms SET host_seat_no=COALESCE(
+                        (SELECT MIN(seat_no) FROM coop_members WHERE room_id=:room),0
+                    ) WHERE room_id=:room
+                """, room=room_id)
+        if persist and room["journal_seq"] != sequence:
             worker.checkpoint(db, room)
-        return receipt, with_lobby_settings(status["view"], room) if status["view"] else {"revision": base_revision}
+        if leaving and action == "lobby.close":
+            receipt["close_reason"] = "ROOM_CLOSED"
+        return receipt, None if leaving else {"revision": base_revision}
+    if room["state"] == "lobby" and settings != lobby_settings(room):
+        base_revision = -1
+    status = worker.call({"op": "stream_view", "room_id": room_id, "account_id": user_id,
+                          "generation": generation, "base_revision": base_revision})
+    if not status["accepted"]:
+        if persist and room["journal_seq"] != sequence:
+            worker.checkpoint(db, room)
+        return {"type": "receipt", "command_id": (message or {}).get("command_id"), **status}, None
+    receipt = None
+    if message is not None:
+        if message.get("type") == "battle.preview":
+            receipt = worker.call({
+                "op": "preview", "room_id": room_id, "account_id": user_id,
+                "generation": generation, "payload": message.get("payload"),
+            })
+            receipt["type"] = "battle.preview"
+            receipt["request_id"] = message.get("request_id")
+        elif message.get("type") == "coop.signal":
+            signal_view = status["view"]
+            error = validate_signal(signal_view, message)
+            receipt = {"type": "coop.signal", "accepted": not error}
+            if error:
+                receipt["error"] = error
+            else:
+                receipt.update(message_id=str(uuid4()), phase_id=message["phase_id"],
+                               seat_no=seat, kind=message["kind"], target_id=message["target_id"],
+                               expires_at_ms=now + 3000)
+        elif message.get("type") != "snapshot":
+            receipt = {"type": "receipt", "accepted": False, "error": "INVALID_COMMAND", "revision": status["revision"]}
+    if persist and room["journal_seq"] != sequence:
+        worker.checkpoint(db, room)
+    return receipt, with_lobby_settings(status["view"], room) if status["view"] else {"revision": base_revision}
 
 
 async def dispatch_stream(websocket, room, *args):
@@ -589,6 +597,95 @@ async def dispatch_stream(websocket, room, *args):
         entry[1] -= 1
         if not entry[1]:
             del stream_locks[key]
+
+
+# These commands cannot change room membership. Batch simultaneous commands
+# from the same room in the order received. Receipts remain individual and
+# are released only after the transaction commits their ordered journal rows.
+BATCHABLE = {
+    "lobby.set_character", "lobby.set_ready", "route.vote", "event.vote",
+    "campaign.vote", "battle.action", "battle.confirm_choice",
+    "rest.confirm", "event.confirm", "reward.confirm", "campaign.confirm",
+}
+
+
+def apply_command_batch(room_id, requests):
+    with transaction(room_id) as db:
+        room = None
+        results = []
+        for args in requests:
+            try:
+                user_id = session_user(db, args[0])["user_id"]
+                if room is None:
+                    room = room_row(db, room_id)
+                    sequence = room["journal_seq"]
+                    room["journal_writes"] = []
+                result = stream_action_locked(db, room, *args, user_id, persist=False)
+            except HTTPException as error:
+                # The HTTP exceptions here precede any rules or journal writes.
+                result = error
+            results.append(result)
+        if room is not None and room["journal_seq"] != sequence:
+            worker = worker_for(room_id)
+            worker.flush_journal(db, room)
+            worker.checkpoint(db, room)
+        return results
+
+
+async def run_command_batch(room, key, requests):
+    try:
+        await asyncio.sleep(COMMAND_BATCH_WINDOW)
+        if command_batches.get(key) is requests:
+            del command_batches[key]
+        entry = stream_locks.setdefault(key, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                results = await anyio.to_thread.run_sync(apply_command_batch, room, [args for args, _ in requests])
+        finally:
+            entry[1] -= 1
+            if not entry[1]:
+                del stream_locks[key]
+        for (_, future), result in zip(requests, results, strict=True):
+            if not future.done():
+                if isinstance(result, Exception):
+                    future.set_exception(result)
+                else:
+                    future.set_result(result)
+    except BaseException as error:
+        for _, future in requests:
+            if not future.done():
+                if isinstance(error, asyncio.CancelledError):
+                    future.cancel()
+                else:
+                    future.set_exception(error)
+        if not isinstance(error, Exception):
+            raise
+
+
+async def dispatch_command(websocket, room, generation, message, base_revision, settings):
+    loop = asyncio.get_running_loop()
+    active_stream_commands[loop] = active_stream_commands.get(loop, 0) + 1
+    try:
+        return await queue_command(websocket, room, generation, message, base_revision, settings)
+    finally:
+        active_stream_commands[loop] -= 1
+        if active_stream_commands[loop] == 0:
+            del active_stream_commands[loop]
+
+
+async def queue_command(websocket, room, generation, message, base_revision, settings):
+    if not isinstance(message.get("action"), str) or message["action"] not in BATCHABLE:
+        return await dispatch_stream(websocket, room, generation, message, None, base_revision, settings)
+    loop = asyncio.get_running_loop()
+    key = (loop, room)
+    pending = command_batches.get(key)
+    if pending is None or len(pending) >= MAX_SEATS:
+        pending = command_batches[key] = []
+        asyncio.create_task(run_command_batch(room, key, pending))
+    result = loop.create_future()
+    pending.append(((websocket, generation, message, None, base_revision, settings), result))
+    return await result
 
 
 @router.websocket("/coop/rooms/{room_id}/stream")
@@ -635,6 +732,7 @@ async def send_updates(websocket, room, generation, revision, changed, settings,
     notified = asyncio.create_task(changed.wait())
     signal_read = asyncio.create_task(signals.get())
     refresh_at = loop.time()
+    refresh_deadline = refresh_at + UPDATE_MAX_DEFERRAL
     session_check = refresh_at + SESSION_CHECK_SECONDS
     try:
         while True:
@@ -642,11 +740,13 @@ async def send_updates(websocket, room, generation, revision, changed, settings,
             now = loop.time()
             if notified.done() and refresh_at == float("inf"):
                 refresh_at = now + UPDATE_DELAY
+                refresh_deadline = refresh_at + UPDATE_MAX_DEFERRAL
             next_update = min(refresh_at, session_check)
             waiting = [read, signal_read, notified] if not notified.done() else [read, signal_read]
             await asyncio.wait(waiting, timeout=max(0, next_update - now), return_when=asyncio.FIRST_COMPLETED)
             if notified.done() and refresh_at == float("inf"):
                 refresh_at = loop.time() + UPDATE_DELAY
+                refresh_deadline = refresh_at + UPDATE_MAX_DEFERRAL
             if signal_read.done():
                 signal = signal_read.result()
                 if signal["expires_at_ms"] > timestamp():
@@ -669,6 +769,14 @@ async def send_updates(websocket, room, generation, revision, changed, settings,
             elif loop.time() < min(refresh_at, session_check):
                 continue
 
+            # A spontaneous refresh can wait briefly while commands commit.
+            # Explicit requests and scheduled session checks are unaffected.
+            now = loop.time()
+            if (message is None and now < min(refresh_deadline, session_check)
+                    and active_stream_commands.get(loop, 0)):
+                refresh_at = min(now + 0.015, refresh_deadline)
+                continue
+
             is_signal = message is not None and message.get("type") == "coop.signal"
             if is_signal:
                 # Drop busy or flooding signals before taking a rule/thread slot.
@@ -689,7 +797,10 @@ async def send_updates(websocket, room, generation, revision, changed, settings,
             session_check = loop.time() + SESSION_CHECK_SECONDS
             try:
                 base_revision = -1 if message is not None and message.get("type") in ("snapshot", "coop.signal") else revision
-                receipt, view = await dispatch_stream(websocket, room, generation, message, None, base_revision, settings)
+                if is_command:
+                    receipt, view = await dispatch_command(websocket, room, generation, message, base_revision, settings)
+                else:
+                    receipt, view = await dispatch_stream(websocket, room, generation, message, None, base_revision, settings)
             except (SQLAlchemyError, Unavailable) as error:
                 if str(error) == "VERSION_MISMATCH":
                     await websocket.close(code=1008, reason="VERSION_MISMATCH")

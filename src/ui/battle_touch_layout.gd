@@ -47,6 +47,10 @@ func build(screen: BattleScreen) -> void:
 	_units()
 	_touch_hand()
 	_controls()
+	page._aim = BattleAim.new()
+	page._aim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	page._aim.z_index = 70
+	stage.add_child(page._aim)
 	_hover_window()
 	if not page._panel_text.is_empty():
 		_info_panel()
@@ -341,7 +345,9 @@ func _touch_hand() -> void:
 		card.pressed.connect(func():
 			if page._pinned_card_detail.is_empty():
 				page._on_card_pressed(id))
-	scroll.scroll_started.connect(func(): page._pointer_card = null)
+	scroll.scroll_started.connect(func():
+		if page._touch_index < 0 and not page._touch_mouse_tracking:
+			page._pointer_card = null)
 	scroll.scroll_ended.connect(func():
 		scroll.set_deferred("scroll_horizontal", roundi(float(scroll.scroll_horizontal) / stride) * stride))
 	var update_count := func(value: float):

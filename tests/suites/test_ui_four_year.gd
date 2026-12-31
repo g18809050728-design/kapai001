@@ -29,7 +29,11 @@ func run() -> Array[String]:
 		var continued := restored.continue_run()
 		_check(continued.ok, "frozen offer resumes: " + kind)
 		if continued.ok:
-			_check(restored.get_view().run.campaign_offer == offer, "resume preserves exact displayed offer: " + kind)
+			var restored_view: Dictionary = restored.get_view().run
+			if kind == "relic_full":
+				_check_relic_offer_migration(offer, restored_view)
+			else:
+				_check(restored_view.campaign_offer == offer, "resume preserves exact displayed offer: " + kind)
 		restored.free()
 		_check(_helpers.fingerprint(session) == before, "render/save/inspection preserve state/RNG")
 		if kind == "relic_full":
@@ -48,6 +52,29 @@ func run() -> Array[String]:
 	await _test_summary_layout()
 	await _test_audio_persistence()
 	return _failures
+
+func _check_relic_offer_migration(offer: Dictionary, restored_view: Dictionary) -> void:
+	# §0.20.108 migrates legacy single-player slots on continue.
+	# The frozen offer survives; its available actions reflect the new capacity.
+	var before := offer.duplicate(true)
+	var after: Dictionary = restored_view.campaign_offer.duplicate(true)
+	var old_previews: Dictionary = before.previews
+	var new_previews: Dictionary = after.previews
+	before.erase("previews")
+	after.erase("previews")
+	_check(after == before, "relic capacity migration preserves the complete frozen offer")
+	_check(int(restored_view.relic_slots) == RelicCapacity.UNLIMITED and restored_view.relics.size() == 3,
+		"old single-player save restores with all three items and unlimited slots")
+	for id in before.candidates:
+		var key := "convert|%s|" % id
+		var claim: Dictionary = new_previews["claim|%s|" % id]
+		_check(old_previews[key].ok and int(old_previews[key].money_delta) == 30,
+			"legacy full slots offer paid conversion")
+		_check(not new_previews[key].ok and new_previews[key].error_key == "run.campaign.convert.requires_full",
+			"restored unlimited slots do not offer conversion")
+		_check(claim.ok and int(claim.money_delta) == 0,
+			"restored unlimited slots allow directly claiming the frozen candidate")
+
 
 func _test_setup() -> void:
 	for character_id in ["P01", "P02", "P03", "P04"]:

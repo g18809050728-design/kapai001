@@ -213,6 +213,8 @@ static func validate(map: Dictionary) -> Array[String]:
 		return issues
 	var nodes := {}
 	var by_layer := {}
+	var key_pattern := RegEx.create_from_string("^y([0-9]+)l([0-9]+)[sc][0-9]+$")
+	var year_text := str(year)
 	for node in map.nodes:
 		if typeof(node) != TYPE_DICTIONARY or not _exact_fields(node, NODE_FIELDS):
 			issues.append("node fields must exactly match the annual node schema")
@@ -233,8 +235,8 @@ static func validate(map: Dictionary) -> Array[String]:
 			continue
 		if node.year != year or node.layer < 1 or node.layer > layers or node.column < 0 or node.column > 6:
 			issues.append("node year/layer/column is out of range")
-		var pattern := RegEx.create_from_string("^y%dl%d[sc][0-9]+$" % [year, node.layer])
-		if pattern.search(node.key) == null:
+		var key_match := key_pattern.search(node.key)
+		if key_match == null or key_match.get_string(1) != year_text or key_match.get_string(2) != str(node.layer):
 			issues.append("node key must encode its year and layer")
 		if String(node.key).contains("c") and node.key != "y%dl%dc%d" % [year, node.layer, node.column]:
 			issues.append("column key must encode its column")

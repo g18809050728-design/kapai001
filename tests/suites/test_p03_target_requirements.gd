@@ -121,8 +121,9 @@ func _test_card(id: String, level: int) -> void:
 	_rejected(step, id, [other], prefix + "focus gate")
 	state.player.focus = 10
 	state.tasks[1].eligible_round = state.round_index + 1
-	_rejected(step, id, [other], prefix + "future-round target")
-	_check(_candidates(_engine.preview(state, _draft(state, id))).is_empty(), prefix + "future-round target excluded")
+	var waiting_quote := _engine.preview(state, _draft(state, id, [other]))
+	_check(waiting_quote.ok and waiting_quote.data.can_submit, prefix + "waiting qualified target can be attacked")
+	_check(_candidates(_engine.preview(state, _draft(state, id))) == [other], prefix + "waiting qualified target is offered")
 	state.tasks[1].eligible_round = state.round_index
 	state.tasks[1].work_remaining = 0
 	_rejected(step, id, [other], prefix + "completed target")

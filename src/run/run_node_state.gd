@@ -26,9 +26,7 @@ static func create(values: Dictionary = {}) -> RunNodeState:
 
 
 func copy() -> RunNodeState:
-	var result := RunNodeState.new(to_dictionary())
-	result.context = duplicate_value(context)
-	return result
+	return RunNodeState.new(_values(false))
 
 
 func copy_for_write() -> RunNodeState:
@@ -36,14 +34,18 @@ func copy_for_write() -> RunNodeState:
 
 
 func to_dictionary() -> Dictionary:
+	return _values(true)
+
+
+func _values(serialize: bool) -> Dictionary:
 	return {
 		"node_id": node_id,
 		"term": term,
 		"layer": layer,
 		"kind": kind,
 		"status": status,
-		"next_ids": next_ids.duplicate(),
-		"context": encode_value(context),
+		"next_ids": next_ids.duplicate() if serialize else next_ids,
+		"context": encode_value(context) if serialize else context,
 	}
 
 
